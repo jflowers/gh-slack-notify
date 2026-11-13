@@ -1,0 +1,227 @@
+// Package config loads and validates the notifier's TOML configuration.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/jflowers/gh-slack-notify/internal/event"
+)
+
+// Config is the whole config file. It holds no secrets.
+type Config struct {
+	GitHub       GitHub       `toml:"github"`
+	Slack        Slack        `toml:"slack"`
+	Defaults     Defaults     `toml:"defaults"`
+	ReadyToMerge ReadyToMerge `toml:"ready_to_merge"`
+	Rules        []Rule       `toml:"rule"`
+}
+
+type GitHub struct {
+	User         string   `toml:"user"`
+	PollInterval Duration `toml:"poll_interval"`
+	APIURL       string   `toml:"api_url"` // default https://api.github.com
+}
+
+type Slack struct {
+	DMUser string `toml:"dm_user"`
+}
+
+type Defaults struct {
+	Events        []event.Type `toml:"events"`
+	Route         []string     `toml:"route"`
+	IgnoreAuthors []string     `toml:"ignore_authors"`
+	IgnoreSelf    *bool        `toml:"ignore_self"`
+}
+
+type ReadyToMerge struct {
+	RequireApproval *bool `toml:"require_approval"`
+	RequireChecks   *bool `toml:"require_checks"`
+}
+
+// Rule is one [[rule]] block: when Match matches an event, Then is applied.
+type Rule struct {
+	Name  string `toml:"name"`
+	Match Match  `toml:"match"`
+	Then  Then   `toml:"then"`
+}
+
+// Match fields are optional; every field that is set must match.
+type Match struct {
+	Orgs    []string     `toml:"orgs"`
+	Repos   []string     `toml:"repos"`
+	Events  []event.Type `toml:"events"`
+	Kind    event.Kind   `toml:"kind"`
+	Authors []string     `toml:"authors"`
+	Labels  []string     `toml:"labels"`
+	Draft   *bool        `toml:"draft"`
+}
+
+// Then fields are optional; a nil field leaves the current value alone.
+type Then struct {
+	Notify        *bool     `toml:"notify"`
+	Route         *[]string `toml:"route"`
+	IgnoreAuthors *[]string `toml:"ignore_authors"`
+}
+
+// Duration is a time.Duration that decodes from a TOML string like "60s".
+type Duration struct{ time.Duration }
+
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	if err != nil {
+		return err
+	}
+	d.Duration = v
+	return nil
+}
+
+// IgnoreSelf reports whether the user's own actions are dropped (default true).
+func (c *Config) IgnoreSelf() bool { return c.Defaults.IgnoreSelf == nil || *c.Defaults.IgnoreSelf }
+
+// RequireApproval reports the ready_to_merge approval requirement (default true).
+func (c *Config) RequireApproval() bool {
+	return c.ReadyToMerge.RequireApproval == nil || *c.ReadyToMerge.RequireApproval
+}
+
+// RequireChecks reports the ready_to_merge checks requirement (default true).
+func (c *Config) RequireChecks() bool {
+	return c.ReadyToMerge.RequireChecks == nil || *c.ReadyToMerge.RequireChecks
+}
+
+// RuleName returns a display name for rule i.
+func (c *Config) RuleName(i int) string {
+	if n := c.Rules[i].Name; n != "" {
+		return n
+	}
+	return fmt.Sprintf("rule #%d", i+1)
+}
+
+// Load reads, defaults and validates the config at path.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(string(b))
+}
+
+// Parse decodes, defaults and validates config text. Unknown keys are errors,
+// so a typo never silently disables a rule.
+func Parse(text string) (*Config, error) {
+	var c Config
+	md, err := toml.Decode(text, &c)
+	if err != nil {
+		return nil, err
+	}
+	if und := md.Undecoded(); len(und) > 0 {
+		keys := make([]string, len(und))
+		for i, k := range und {
+			keys[i] = k.String()
+		}
+		sort.Strings(keys)
+		return nil, fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
+	}
+	if !md.IsDefined("defaults", "events") {
+		c.Defaults.Events = append([]event.Type(nil), event.AllTypes...)
+	}
+	if !md.IsDefined("defaults", "route") {
+		c.Defaults.Route = []string{"dm"}
+	}
+	if !md.IsDefined("defaults", "ignore_authors") {
+		c.Defaults.IgnoreAuthors = []string{"*[bot]"}
+	}
+	if c.GitHub.PollInterval.Duration == 0 {
+		c.GitHub.PollInterval.Duration = 60 * time.Second
+	}
+	if c.GitHub.APIURL == "" {
+		c.GitHub.APIURL = "https://api.github.com"
+	}
+	c.GitHub.APIURL = strings.TrimRight(c.GitHub.APIURL, "/")
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+var (
+	loginRe   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	slackUser = regexp.MustCompile(`^[UW][A-Z0-9]{6,}$`)
+	channelID = regexp.MustCompile(`^[CGD][A-Z0-9]{6,}$`)
+	channelNm = regexp.MustCompile(`^#[a-z0-9][a-z0-9_-]{0,79}$`)
+)
+
+func (c *Config) validate() error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	if c.GitHub.User == "" {
+		add("github.user is required")
+	} else if !loginRe.MatchString(c.GitHub.User) {
+		add("github.user %q is not a GitHub login", c.GitHub.User)
+	}
+	if c.GitHub.PollInterval.Duration < 10*time.Second {
+		add("github.poll_interval must be at least 10s")
+	}
+	if c.Slack.DMUser != "" && !slackUser.MatchString(c.Slack.DMUser) {
+		add("slack.dm_user %q is not a Slack member ID (like U0123456789)", c.Slack.DMUser)
+	}
+	checkEvents := func(where string, ts []event.Type) {
+		for _, t := range ts {
+			if !event.Valid(t) {
+				add("%s: unknown event %q", where, t)
+			}
+		}
+	}
+	checkRoute := func(where string, rs []string) {
+		for _, r := range rs {
+			if r != "dm" && !channelNm.MatchString(r) && !channelID.MatchString(r) {
+				add(`%s: route %q must be "dm", "#channel-name" or a channel ID`, where, r)
+			}
+		}
+	}
+	checkEvents("defaults.events", c.Defaults.Events)
+	checkRoute("defaults.route", c.Defaults.Route)
+	for i, r := range c.Rules {
+		where := c.RuleName(i)
+		checkEvents(where+": match.events", r.Match.Events)
+		if r.Match.Kind != "" && r.Match.Kind != event.Issue && r.Match.Kind != event.PR {
+			add(`%s: match.kind must be "issue" or "pr"`, where)
+		}
+		if r.Then.Route != nil {
+			checkRoute(where+": then.route", *r.Then.Route)
+		}
+		if r.Then.Notify == nil && r.Then.Route == nil && r.Then.IgnoreAuthors == nil {
+			add("%s: [rule.then] sets nothing", where)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// UsesDM reports whether any default or rule routes to the DM.
+func (c *Config) UsesDM() bool {
+	has := func(rs []string) bool {
+		for _, r := range rs {
+			if r == "dm" {
+				return true
+			}
+		}
+		return false
+	}
+	if has(c.Defaults.Route) {
+		return true
+	}
+	for _, r := range c.Rules {
+		if r.Then.Route != nil && has(*r.Then.Route) {
+			return true
+		}
+	}
+	return false
+}
