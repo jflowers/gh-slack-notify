@@ -206,6 +206,30 @@ func (c *Config) validate() error {
 }
 
 // UsesDM reports whether any default or rule routes to the DM.
+// ChannelRoutes lists every non-DM route the config can send to, sorted.
+func (c *Config) ChannelRoutes() []string {
+	set := map[string]bool{}
+	add := func(rs []string) {
+		for _, r := range rs {
+			if r != "dm" {
+				set[r] = true
+			}
+		}
+	}
+	add(c.Defaults.Route)
+	for _, r := range c.Rules {
+		if r.Then.Route != nil {
+			add(*r.Then.Route)
+		}
+	}
+	out := make([]string, 0, len(set))
+	for r := range set {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (c *Config) UsesDM() bool {
 	has := func(rs []string) bool {
 		for _, r := range rs {

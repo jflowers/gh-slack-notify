@@ -1,6 +1,6 @@
 # gh-slack-notify — spec
 
-Status: M1 (engine) implemented, 2026-11-13. Owner: jflowers.
+Status: M1 (engine) and M2 (delivery) implemented, 2026-11-13. Owner: jflowers.
 
 A small always-on daemon that watches GitHub on my behalf and sends Slack
 messages for the handful of events I actually care about, with rules that
@@ -256,13 +256,16 @@ where each would be routed.
 Block Kit, one message per event, with plain-text fallback:
 
 ```
-💬 @alice commented on complytime/complyctl#412 — "Add OSCAL export"
+💬 *alice* commented on complytime/complyctl#412 · Add OSCAL export
 > I think the export should default to JSON because…   (first ~300 chars)
-[Open on GitHub]
+PR · 2 inline comments · Open on GitHub                 (context line)
 ```
 
 Prefix per event: 👋 mention · 💬 comment · 🛑 changes requested · ✅ approved ·
-🚀 ready to merge. Links go straight to the comment or review anchor.
+🚀 ready to merge. Links go straight to the comment or review anchor. They
+are mrkdwn links, not buttons: a button would need Slack interactivity,
+which this app doesn't have. GitHub text is escaped, so `<!channel>` in a
+comment can't ping anyone. Link unfurling is off.
 
 `thread_by_item = true` (off by default) posts every later event for the same
 issue/PR as a reply in the thread under the first message, per destination.
@@ -282,18 +285,29 @@ events so they always come through.
 
 ## 7. State
 
-SQLite at `/var/lib/gh-slack-notify/state.db`:
+SQLite at `/var/lib/gh-slack-notify/state.db`, schema versioned with
+`PRAGMA user_version`:
 
 | Table | Purpose |
 |---|---|
-| `watermarks` | notifications `since`, `Last-Modified`, per-thread last-seen time |
-| `sent` | event id → sent time and Slack `ts` per destination (dedupe, threading) |
+| `kv` | notifications `since` and `Last-Modified`, first-run time |
+| `threads` | per-thread last-seen time |
+| `events` | every handled event id (dedupe), plus the outbox: payload, pending flag, attempts, next try |
+| `deliveries` | event id × route → Slack channel and `ts` (threading in M4), or the permanent error |
 | `pr_ready` | PR node id → last known ready state and head SHA (edge trigger) |
-| `held` | events held by quiet hours |
+| `held` | events held by quiet hours (M4) |
 
-Rows older than 30 days are pruned, except open PRs. The order is: send to
-Slack, then record in `sent`. If the process crashes between the two, the
-next cycle can resend one message, but nothing is ever lost.
+Rows older than 30 days are pruned, except open PRs and undelivered events.
+
+Delivery is an outbox. A cycle records new events, with their routes and
+payload, in the same transaction as the watermarks that found them. After
+the commit, each due event is sent route by route, and each success is
+recorded immediately. A crash between a send and its record can repeat one
+message; nothing is ever lost. A transient failure (5xx, rate limit, network,
+bad token) stops the flush to keep order and retries the event with backoff:
+30 s doubling to 10 min, or Slack's `Retry-After` if longer. Events still
+undelivered after 24 h are dropped with a warning. A permanent failure
+(`not_in_channel`, `channel_not_found`, …) drops only that route.
 
 ## 8. Operations (mini1)
 

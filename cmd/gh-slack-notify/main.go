@@ -18,12 +18,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jflowers/gh-slack-notify/internal/config"
 	"github.com/jflowers/gh-slack-notify/internal/engine"
 	"github.com/jflowers/gh-slack-notify/internal/github"
 	"github.com/jflowers/gh-slack-notify/internal/render"
+	"github.com/jflowers/gh-slack-notify/internal/slack"
 	"github.com/jflowers/gh-slack-notify/internal/state"
 )
 
@@ -33,9 +35,12 @@ Usage:
   gh-slack-notify [global flags] <command> [flags]
 
 Commands:
-  once --dry-run [--backfill 24h] [--all]   run one poll cycle and print what would be sent
-  explain <github-issue-or-pr-url>          show the events and rule decisions for one thread
-  check                                     validate config and the GitHub token
+  run                                     poll and send until stopped (SIGHUP reloads the config)
+  once [--dry-run] [--backfill 24h] [--all]
+                                          run one poll cycle; --dry-run prints instead of sending
+  explain <github-issue-or-pr-url>        show the events and rule decisions for one thread
+  check                                   validate config and both tokens, open the DM
+  test-slack [route]                      send a test message to a route (default: dm)
 
 Global flags:
   --config PATH             config file (default: $GH_SLACK_NOTIFY_CONFIG,
@@ -45,6 +50,8 @@ Global flags:
                             ~/.local/state/gh-slack-notify/state.db)
   --github-token-file PATH  GitHub token file (default: $CREDENTIALS_DIRECTORY/github-token,
                             then $GITHUB_TOKEN, then 'gh auth token')
+  --slack-token-file PATH   Slack bot token file (default: $CREDENTIALS_DIRECTORY/slack-token,
+                            then $SLACK_BOT_TOKEN)
   -v                        debug logging
 `
 
@@ -52,6 +59,7 @@ type globals struct {
 	configPath string
 	statePath  string
 	tokenFile  string
+	slackFile  string
 	verbose    bool
 }
 
@@ -69,6 +77,7 @@ func run(args []string, out io.Writer) error {
 	fs.StringVar(&g.configPath, "config", "", "")
 	fs.StringVar(&g.statePath, "state", "", "")
 	fs.StringVar(&g.tokenFile, "github-token-file", "", "")
+	fs.StringVar(&g.slackFile, "slack-token-file", "", "")
 	fs.BoolVar(&g.verbose, "v", false, "")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -81,13 +90,22 @@ func run(args []string, out io.Writer) error {
 	if g.verbose {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	opts := &slog.HandlerOptions{Level: level}
+	if os.Getenv("INVOCATION_ID") != "" { // under systemd: structured logs for journald
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, opts)))
+	} else {
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
+	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cmd, rest := fs.Arg(0), fs.Args()[1:]
 	switch cmd {
+	case "run":
+		return cmdRun(ctx, g, rest)
+	case "test-slack":
+		return cmdTestSlack(ctx, g, rest, out)
 	case "once":
 		return cmdOnce(ctx, g, rest, out)
 	case "explain":
@@ -150,6 +168,50 @@ func githubToken(g globals) (token, source string, err error) {
 	return "", "", errors.New("no GitHub token: pass --github-token-file, set GITHUB_TOKEN, or log in with gh")
 }
 
+// slackToken resolves the bot token and says where it came from.
+func slackToken(g globals) (token, source string, err error) {
+	var t string
+	switch {
+	case g.slackFile != "":
+		source = g.slackFile
+	case os.Getenv("CREDENTIALS_DIRECTORY") != "":
+		p := filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), "slack-token")
+		if _, err := os.Stat(p); err == nil {
+			source = p
+		}
+	}
+	if source != "" {
+		b, err := os.ReadFile(source)
+		if err != nil {
+			return "", "", err
+		}
+		t = strings.TrimSpace(string(b))
+	} else if t = strings.TrimSpace(os.Getenv("SLACK_BOT_TOKEN")); t != "" {
+		source = "$SLACK_BOT_TOKEN"
+	} else {
+		return "", "", errors.New("no Slack token: pass --slack-token-file or set SLACK_BOT_TOKEN")
+	}
+	if !strings.HasPrefix(t, "xoxb-") {
+		return "", "", fmt.Errorf("Slack token from %s is not a bot token (want xoxb-…)", source)
+	}
+	return t, source, nil
+}
+
+// newSink builds the Slack sink and teaches the engine Slack's error kinds.
+func newSink(g globals, e *engine.Engine) (*slack.Sink, error) {
+	if e.Config.UsesDM() && e.Config.Slack.DMUser == "" {
+		return nil, errors.New(`routes use "dm" but slack.dm_user is not set (your Slack member ID: profile → ⋯ → Copy member ID)`)
+	}
+	tok, _, err := slackToken(g)
+	if err != nil {
+		return nil, err
+	}
+	s := &slack.Sink{Client: slack.New(tok), DMUser: e.Config.Slack.DMUser}
+	e.Sink = s
+	e.Errors = engine.DeliveryErrors{Permanent: slack.IsPermanent, RetryAfter: slack.RetryAfter}
+	return s, nil
+}
+
 func newEngine(g globals, needState bool) (*engine.Engine, func(), error) {
 	cfg, err := config.Load(configPath(g))
 	if err != nil {
@@ -189,16 +251,18 @@ func cmdOnce(ctx context.Context, g globals, args []string, out io.Writer) error
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*dry {
-		return errors.New("Slack delivery isn't built yet (milestone M2); use 'once --dry-run'")
-	}
 	e, cleanup, err := newEngine(g, true)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
+	if !*dry {
+		if _, err := newSink(g, e); err != nil {
+			return err
+		}
+	}
 
-	rep, err := e.Cycle(ctx, engine.Options{DryRun: true, Backfill: *backfill})
+	rep, err := e.Cycle(ctx, engine.Options{DryRun: *dry, Backfill: *backfill})
 	if err != nil {
 		return err
 	}
@@ -214,7 +278,12 @@ func cmdOnce(ctx context.Context, g globals, args []string, out io.Writer) error
 			muted++
 		}
 	}
-	fmt.Fprintf(out, "dry run: notifications %s · %d open PR(s) · %d to send · %d muted\n\n", feed, rep.PRs, sent, muted)
+	if *dry {
+		fmt.Fprintf(out, "dry run: notifications %s · %d open PR(s) · %d to send · %d muted\n\n", feed, rep.PRs, sent, muted)
+	} else {
+		fmt.Fprintf(out, "notifications %s · %d open PR(s) · %d new · %d muted · %d message(s) sent · %d queued\n\n",
+			feed, rep.PRs, sent, muted, rep.Delivered, rep.Backlog)
+	}
 	for _, o := range rep.Outcomes {
 		if o.Decision.Notify || *all {
 			fmt.Fprintln(out, render.Outcome(o.Event, o.Decision))
@@ -226,6 +295,98 @@ func cmdOnce(ctx context.Context, g globals, args []string, out io.Writer) error
 	for _, w := range rep.Warnings {
 		fmt.Fprintln(out, "warning:", w)
 	}
+	if rep.SlackErr != nil {
+		return fmt.Errorf("slack: %s (the rest stay queued for the next run)", slack.Describe(rep.SlackErr))
+	}
+	return nil
+}
+
+func cmdRun(ctx context.Context, g globals, args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: run")
+	}
+	e, cleanup, err := newEngine(g, true)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	sink, err := newSink(g, e)
+	if err != nil {
+		return err
+	}
+	tok, _, _ := githubToken(g)
+	path := configPath(g)
+	log := slog.Default()
+
+	if id, err := sink.Client.AuthTest(ctx); err != nil {
+		log.Error("slack token check failed; events will queue until it works", "err", slack.Describe(err))
+	} else {
+		log.Info("slack ok", "team", id.Team, "bot", id.User)
+	}
+
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	reload := make(chan struct{}, 1)
+	go func() {
+		for range hup {
+			select {
+			case reload <- struct{}{}:
+			default:
+			}
+		}
+	}()
+
+	log.Info("starting", "user", e.Config.GitHub.User, "config", path, "rules", len(e.Config.Rules),
+		"poll_interval", e.Config.GitHub.PollInterval.Duration)
+	err = e.Run(ctx, engine.RunHooks{
+		Reload: reload,
+		Apply: func() error {
+			cfg, err := config.Load(path)
+			if err != nil {
+				return err
+			}
+			if cfg.UsesDM() && cfg.Slack.DMUser == "" {
+				return errors.New(`routes use "dm" but slack.dm_user is not set`)
+			}
+			if !strings.EqualFold(cfg.GitHub.User, e.Config.GitHub.User) {
+				return fmt.Errorf("github.user changed (%s → %s); restart instead", e.Config.GitHub.User, cfg.GitHub.User)
+			}
+			if cfg.GitHub.APIURL != e.Config.GitHub.APIURL {
+				e.GitHub = github.New(cfg.GitHub.APIURL, tok)
+			}
+			e.Config = cfg
+			sink.DMUser = cfg.Slack.DMUser
+			return nil
+		},
+	})
+	log.Info("stopped")
+	return err
+}
+
+func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) error {
+	route := "dm"
+	switch len(args) {
+	case 0:
+	case 1:
+		route = args[0]
+	default:
+		return errors.New("usage: test-slack [dm | #channel | channel-id]")
+	}
+	cfg, err := config.Load(configPath(g))
+	if err != nil {
+		return fmt.Errorf("config %s: %w", configPath(g), err)
+	}
+	tok, _, err := slackToken(g)
+	if err != nil {
+		return err
+	}
+	s := &slack.Sink{Client: slack.New(tok), DMUser: cfg.Slack.DMUser}
+	p, err := s.Test(ctx, route, "👋 gh-slack-notify test message for route `"+route+"`")
+	if err != nil {
+		return errors.New(slack.Describe(err))
+	}
+	fmt.Fprintf(out, "sent to %s (channel %s, ts %s)\n", route, p.Channel, p.TS)
 	return nil
 }
 
@@ -299,7 +460,7 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 	}
 	ok("valid: user %s, %d rule(s), defaults route to %s", cfg.GitHub.User, len(cfg.Rules), strings.Join(cfg.Defaults.Route, ", "))
 	if cfg.UsesDM() && cfg.Slack.DMUser == "" {
-		warn(`slack.dm_user is not set, but routes use "dm" (needed from M2)`)
+		fail(`slack.dm_user is not set, but routes use "dm"`)
 	}
 
 	fmt.Fprintln(out, "GitHub")
@@ -363,7 +524,26 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 	}
 
 	fmt.Fprintln(out, "Slack")
-	warn("not checked yet (delivery arrives in M2)")
+	if stok, ssrc, err := slackToken(g); err != nil {
+		fail("%v", err)
+	} else {
+		sc := slack.New(stok)
+		if id, err := sc.AuthTest(ctx); err != nil {
+			fail("token from %s: %s", ssrc, slack.Describe(err))
+		} else {
+			ok("token from %s is bot %s in %s", ssrc, id.User, id.Team)
+			if cfg.Slack.DMUser != "" {
+				if ch, err := sc.OpenDM(ctx, cfg.Slack.DMUser); err != nil {
+					fail("open DM with %s: %s", cfg.Slack.DMUser, slack.Describe(err))
+				} else {
+					ok("DM with %s is open (%s)", cfg.Slack.DMUser, ch)
+				}
+			}
+			if chans := cfg.ChannelRoutes(); len(chans) > 0 {
+				warn("channel routes %s aren't verified; try 'test-slack <route>' for each", strings.Join(chans, ", "))
+			}
+		}
+	}
 
 	if problems > 0 {
 		return fmt.Errorf("%d problem(s)", problems)

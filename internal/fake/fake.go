@@ -105,6 +105,9 @@ func (g *GitHub) Notifications(_ context.Context, since time.Time, _ string) (gi
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var res github.NotificationsResult
+	if err := g.Errs["notifications"]; err != nil {
+		return res, err
+	}
 	keys := make([]string, 0, len(g.Threads))
 	for k := range g.Threads {
 		keys = append(keys, k)

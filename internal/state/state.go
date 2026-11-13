@@ -67,6 +67,10 @@ func Open(path string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("state: init schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("state: migrate: %w", err)
+	}
 	return &DB{db: db}, nil
 }
 
@@ -150,14 +154,19 @@ func (t *Tx) Seen(id string) (bool, error) {
 	return err == nil, err
 }
 
-// Record marks an event handled.
-func (t *Tx) Record(id, typ, ref string, notified bool, route string, at time.Time) error {
-	n := 0
+// Record marks an event handled. A non-empty payload queues it in the
+// outbox for delivery to route (comma-separated); see Pending.
+func (t *Tx) Record(id, typ, ref string, notified bool, route string, at time.Time, payload []byte) error {
+	n, pending := 0, 0
 	if notified {
 		n = 1
 	}
-	_, err := t.tx.Exec(`INSERT OR IGNORE INTO events(id, type, ref, notified, route, at) VALUES(?, ?, ?, ?, ?, ?)`,
-		id, typ, ref, n, route, fmtTime(at))
+	if len(payload) > 0 {
+		pending = 1
+	}
+	_, err := t.tx.Exec(`INSERT OR IGNORE INTO events(id, type, ref, notified, route, at, payload, pending, next_try)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, typ, ref, n, route, fmtTime(at), string(payload), pending, fmtTime(at))
 	return err
 }
 
@@ -210,7 +219,10 @@ func (t *Tx) SetPRReadiness(nodeID, ref string, ready bool, headSHA string, now 
 // Prune drops dedupe and thread rows older than keep.
 func (t *Tx) Prune(now time.Time, keep time.Duration) error {
 	cutoff := fmtTime(now.Add(-keep))
-	if _, err := t.tx.Exec(`DELETE FROM events WHERE at < ?`, cutoff); err != nil {
+	if _, err := t.tx.Exec(`DELETE FROM events WHERE at < ? AND pending = 0`, cutoff); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(`DELETE FROM deliveries WHERE event_id NOT IN (SELECT id FROM events)`); err != nil {
 		return err
 	}
 	_, err := t.tx.Exec(`DELETE FROM threads WHERE since < ?`, cutoff)

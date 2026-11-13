@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -38,10 +39,24 @@ type GitHub interface {
 	MyOpenPRs(ctx context.Context, login string, detail func(github.PR) bool) ([]github.PR, error)
 }
 
-// Sink delivers a notification. Slack arrives in M2.
+// Sink delivers a notification to one route and says where it landed.
 type Sink interface {
-	Deliver(ctx context.Context, e event.Event, d rules.Decision) error
+	Deliver(ctx context.Context, e event.Event, route string) (channel, ts string, err error)
 }
+
+// DeliveryErrors lets the engine tell the sink's failure modes apart. main
+// wires in the slack package's classifiers; a nil func treats every error
+// as transient.
+type DeliveryErrors struct {
+	Permanent  func(error) bool          // retrying this route is pointless
+	RetryAfter func(error) time.Duration // the server asked us to wait
+}
+
+// MaxDeliveryAge is how long an undeliverable event stays in the outbox.
+const MaxDeliveryAge = 24 * time.Hour
+
+// MaxBackoff caps the wait between delivery attempts.
+const MaxBackoff = 10 * time.Minute
 
 // Engine holds the long-lived pieces of the notifier.
 type Engine struct {
@@ -49,6 +64,7 @@ type Engine struct {
 	GitHub GitHub
 	DB     *state.DB
 	Sink   Sink // nil only with Options.DryRun
+	Errors DeliveryErrors
 	Now    func() time.Time
 	Log    *slog.Logger
 }
@@ -73,6 +89,11 @@ type Report struct {
 	PRs          int  // open PRs checked for readiness
 	Warnings     []string
 	PollInterval time.Duration // GitHub's requested minimum, if any
+	SourceFailed bool          // the notifications feed or the PR query failed
+
+	Delivered int   // messages posted this cycle (including retries)
+	Backlog   int   // events still waiting in the outbox
+	SlackErr  error // why delivery stopped early, if it did
 }
 
 func (e *Engine) classifier() classify.Classifier {
@@ -155,14 +176,15 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 			continue
 		}
 		d := rules.Evaluate(e.Config, ev)
-		if d.Notify && !opts.DryRun {
-			// TODO(M2): deliver and record per event so a crash or Slack
-			// outage mid-cycle neither loses nor repeats a batch.
-			if err := e.Sink.Deliver(ctx, ev, d); err != nil {
-				return rep, fmt.Errorf("deliver %s: %w", ev.ID, err)
+		// Notifying events go into the outbox in this transaction, together
+		// with the watermarks that found them, and are sent after it commits.
+		var payload []byte
+		if d.Notify {
+			if payload, err = json.Marshal(ev); err != nil {
+				return rep, err
 			}
 		}
-		if err := tx.Record(ev.ID, string(ev.Type), ev.Ref(), d.Notify, strings.Join(d.Route, ","), now); err != nil {
+		if err := tx.Record(ev.ID, string(ev.Type), ev.Ref(), d.Notify, strings.Join(d.Route, ","), now, payload); err != nil {
 			return rep, err
 		}
 		rep.Outcomes = append(rep.Outcomes, Outcome{Event: ev, Decision: d})
@@ -178,7 +200,98 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 		return rep, err
 	}
 	committed = true
-	return rep, nil
+	return rep, e.Flush(ctx, &rep)
+}
+
+// Flush sends what is due in the outbox. Each delivery is recorded as soon
+// as Slack accepts it, so a crash can repeat at most one message and an
+// outage loses nothing: failed events wait with backoff, for up to
+// MaxDeliveryAge. Transient trouble stops the flush (Slack is likely down,
+// and stopping keeps messages in order); a permanent error only drops the
+// route it happened on.
+func (e *Engine) Flush(ctx context.Context, rep *Report) error {
+	now := e.Now()
+	due, err := e.DB.Pending(ctx, now)
+	if err != nil {
+		return err
+	}
+	is := func(f func(error) bool, err error) bool { return f != nil && f(err) }
+	for _, q := range due {
+		var ev event.Event
+		if err := json.Unmarshal(q.Payload, &ev); err != nil {
+			rep.Warnings = append(rep.Warnings, q.ID+": bad outbox payload: "+err.Error())
+			if err := e.DB.Done(ctx, q.ID, "bad payload"); err != nil {
+				return err
+			}
+			continue
+		}
+		var lastPerm string
+		for _, route := range q.Routes {
+			ch, ts, err := e.Sink.Deliver(ctx, ev, route)
+			switch {
+			case err == nil:
+				rep.Delivered++
+				e.log().Info("sent", "event", ev.ID, "type", ev.Type, "ref", ev.Ref(), "route", route)
+				if err := e.DB.Delivered(ctx, q.ID, route, ch, ts, "", now); err != nil {
+					return err
+				}
+				continue
+			case is(e.Errors.Permanent, err):
+				lastPerm = err.Error()
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s → %s: %v (dropped)", ev.ID, route, err))
+				if err := e.DB.Delivered(ctx, q.ID, route, "", "", err.Error(), now); err != nil {
+					return err
+				}
+				continue
+			}
+			// Transient (including a bad token, which a human can fix):
+			// keep the event and try again later.
+			rep.SlackErr = err
+			if now.Sub(q.At) > MaxDeliveryAge {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s: gave up after %s: %v", ev.ID, MaxDeliveryAge, err))
+				return e.finish(ctx, rep, q.ID, "gave up: "+err.Error())
+			}
+			wait := backoff(q.Attempts)
+			if ra := retryAfter(e.Errors.RetryAfter, err); ra > wait {
+				wait = ra
+			}
+			if err := e.DB.Retry(ctx, q.ID, err.Error(), now.Add(wait)); err != nil {
+				return err
+			}
+			return e.finish(ctx, rep, "", "")
+		}
+		if err := e.DB.Done(ctx, q.ID, lastPerm); err != nil {
+			return err
+		}
+	}
+	return e.finish(ctx, rep, "", "")
+}
+
+func (e *Engine) finish(ctx context.Context, rep *Report, doneID, why string) error {
+	if doneID != "" {
+		if err := e.DB.Done(ctx, doneID, why); err != nil {
+			return err
+		}
+	}
+	n, err := e.DB.Backlog(ctx)
+	rep.Backlog = n
+	return err
+}
+
+func retryAfter(f func(error) time.Duration, err error) time.Duration {
+	if f == nil {
+		return 0
+	}
+	return f(err)
+}
+
+// backoff is 30s, 1m, 2m, … capped at MaxBackoff.
+func backoff(attempts int) time.Duration {
+	d := 30 * time.Second
+	for i := 0; i < attempts && d < MaxBackoff; i++ {
+		d *= 2
+	}
+	return min(d, MaxBackoff)
 }
 
 // pollThreads reads the notifications feed and classifies each changed
@@ -188,6 +301,7 @@ func (e *Engine) pollThreads(ctx context.Context, tx *state.Tx, rep *Report, not
 	res, err := e.GitHub.Notifications(ctx, notifSince.Add(-Overlap), lastMod)
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "notifications: "+err.Error())
+		rep.SourceFailed = true
 		return nil
 	}
 	rep.PollInterval = res.PollInterval
@@ -282,6 +396,7 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 	prs, err := e.GitHub.MyOpenPRs(ctx, e.Config.GitHub.User, func(p github.PR) bool { return classify.NeedsDetail(p, rr) })
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "open PRs: "+err.Error())
+		rep.SourceFailed = true
 		return nil
 	}
 	rep.PRs = len(prs)
