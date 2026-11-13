@@ -11,15 +11,23 @@ import (
 	"github.com/jflowers/gh-slack-notify/internal/event"
 	"github.com/jflowers/gh-slack-notify/internal/fake"
 	"github.com/jflowers/gh-slack-notify/internal/github"
-	"github.com/jflowers/gh-slack-notify/internal/rules"
 	"github.com/jflowers/gh-slack-notify/internal/state"
 )
 
-type sink struct{ got []event.Event }
+// sink records deliveries. fail[route] makes that route return an error.
+type sink struct {
+	got    []event.Event
+	routes []string
+	fail   map[string]error
+}
 
-func (s *sink) Deliver(_ context.Context, e event.Event, _ rules.Decision) error {
+func (s *sink) Deliver(_ context.Context, e event.Event, route string) (string, string, error) {
+	if err := s.fail[route]; err != nil {
+		return "", "", err
+	}
 	s.got = append(s.got, e)
-	return nil
+	s.routes = append(s.routes, e.ID+"→"+route)
+	return "C1", "1.0", nil
 }
 
 func (s *sink) take() []string {
@@ -27,7 +35,7 @@ func (s *sink) take() []string {
 	for _, e := range s.got {
 		ids = append(ids, e.ID)
 	}
-	s.got = nil
+	s.got, s.routes = nil, nil
 	return ids
 }
 
@@ -52,7 +60,7 @@ func newHarness(t *testing.T, cfgText string) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	h := &harness{t: t, gh: fake.New(), sink: &sink{}, now: t0}
+	h := &harness{t: t, gh: fake.New(), sink: &sink{fail: map[string]error{}}, now: t0}
 	h.e = &Engine{Config: cfg, GitHub: h.gh, DB: db, Sink: h.sink, Now: func() time.Time { return h.now }}
 	return h
 }

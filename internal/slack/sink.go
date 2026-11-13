@@ -1,0 +1,67 @@
+package slack
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/jflowers/gh-slack-notify/internal/event"
+	"github.com/jflowers/gh-slack-notify/internal/render"
+)
+
+// Sink delivers events to routes: "dm" (the configured user's DM with the
+// bot), "#name", or a channel ID.
+type Sink struct {
+	Client *Client
+	DMUser string
+}
+
+// Channel resolves a route to something chat.postMessage accepts.
+func (s *Sink) Channel(ctx context.Context, route string) (string, error) {
+	if route == "dm" {
+		if s.DMUser == "" {
+			return "", &Error{Method: "route dm", Code: "dm_user_not_configured"}
+		}
+		return s.Client.OpenDM(ctx, s.DMUser)
+	}
+	return route, nil // "#name" and channel IDs both work as-is
+}
+
+// Deliver posts e to route and returns where it landed.
+func (s *Sink) Deliver(ctx context.Context, e event.Event, route string) (channel, ts string, err error) {
+	ch, err := s.Channel(ctx, route)
+	if err != nil {
+		return "", "", err
+	}
+	text, blocks := render.Slack(e)
+	p, err := s.Client.Post(ctx, Message{Channel: ch, Text: text, Blocks: blocks})
+	return p.Channel, p.TS, err
+}
+
+// Test posts a plain test message to route.
+func (s *Sink) Test(ctx context.Context, route, text string) (Posted, error) {
+	ch, err := s.Channel(ctx, route)
+	if err != nil {
+		return Posted{}, err
+	}
+	return s.Client.Post(ctx, Message{Channel: ch, Text: text})
+}
+
+// Describe gives a short hint for common setup errors.
+func Describe(err error) string {
+	var e *Error
+	if !errors.As(err, &e) {
+		return err.Error()
+	}
+	hint := map[string]string{
+		"not_in_channel":         "invite the bot to the channel (/invite @your-app)",
+		"channel_not_found":      "no such channel, or it's private and the bot isn't in it",
+		"missing_scope":          "the bot token needs chat:write and im:write",
+		"invalid_auth":           "the bot token is wrong or was revoked",
+		"dm_user_not_configured": `set slack.dm_user to your Slack member ID to use route "dm"`,
+	}[e.Code]
+	if hint == "" {
+		return err.Error()
+	}
+	return strings.Join([]string{err.Error(), hint}, ": ")
+}
