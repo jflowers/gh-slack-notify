@@ -1,0 +1,174 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNotificationsPagingAnd304(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("missing auth header")
+		}
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		if r.Header.Get("If-Modified-Since") == "then" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.URL.Query().Get("all") != "true" {
+			t.Errorf("all=true missing: %s", r.URL)
+		}
+		w.Header().Set("Last-Modified", "now")
+		w.Header().Set("X-Poll-Interval", "60")
+		if r.URL.Query().Get("page") == "" {
+			w.Header().Set("Link", fmt.Sprintf(`<%s/notifications?all=true&page=2>; rel="next", <x>; rel="last"`, srv.URL))
+			fmt.Fprint(w, `[{"id":"1","subject":{"type":"PullRequest","url":"https://api.github.com/repos/o/r/pulls/42"},"repository":{"full_name":"o/r"}}]`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":"2","subject":{"type":"Issue","url":"https://api.github.com/repos/o/r/issues/7"},"repository":{"full_name":"o/r"}}]`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+
+	res, err := c.Notifications(context.Background(), time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Threads) != 2 || res.Threads[0].Number() != 42 || res.Threads[1].Number() != 7 {
+		t.Fatalf("threads = %+v", res.Threads)
+	}
+	if res.LastModified != "now" || res.PollInterval != time.Minute {
+		t.Errorf("headers: %+v", res)
+	}
+
+	res, err = c.Notifications(context.Background(), time.Now(), "then")
+	if err != nil || !res.NotModified {
+		t.Fatalf("want 304 handling, got %+v %v", res, err)
+	}
+}
+
+func TestSSOError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-GitHub-SSO", "required; url=https://github.com/orgs/x/sso?authorization_request=abc")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource protected by organization SAML enforcement."}`)
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, "tok").Issue(context.Background(), "x/y", 1)
+	if !IsSSO(err) || !strings.Contains(err.Error(), "authorization_request=abc") {
+		t.Fatalf("want SSO error, got %v", err)
+	}
+}
+
+func TestNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, "tok").Issue(context.Background(), "x/y", 1)
+	if !IsNotFound(err) || IsSSO(err) {
+		t.Fatalf("want 404, got %v", err)
+	}
+}
+
+func TestOrgsSSOPartial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-GitHub-SSO", "partial-results; organizations=111,222")
+		fmt.Fprint(w, `[{"login":"open-org"}]`)
+	}))
+	defer srv.Close()
+	res, err := New(srv.URL, "tok").Orgs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Logins) != 1 || strings.Join(res.SSOBlockedID, ",") != "111,222" {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestMyOpenPRs(t *testing.T) {
+	var searches, details int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		if !strings.Contains(r.Header.Get("Accept"), "merge-info-preview") {
+			t.Errorf("missing merge-info preview accept header")
+		}
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.Unmarshal(b, &req)
+		if strings.Contains(req.Query, "nodes(ids:") {
+			details++
+			ids := req.Variables["ids"].([]any)
+			if len(ids) != 1 || ids[0] != "PR_1" {
+				t.Errorf("details requested for %v, want only PR_1", ids)
+			}
+			fmt.Fprint(w, `{"data":{"nodes":[{"id":"PR_1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc",
+			  "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}]}}`)
+			return
+		}
+		searches++
+		if !strings.Contains(req.Variables["q"].(string), "author:jflowers") {
+			t.Errorf("query = %v", req.Variables["q"])
+		}
+		if req.Variables["after"] == nil {
+			fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[
+			  {"id":"PR_1","number":5,"title":"T","url":"u","isDraft":false,"reviewDecision":null,
+			   "repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"docs"}]},
+			   "latestOpinionatedReviews":{"nodes":[{"state":"APPROVED"},{"state":"APPROVED"}]}},
+			  {}]}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+		  {"id":"PR_2","number":6,"isDraft":true,"repository":{"nameWithOwner":"o/r"},"latestOpinionatedReviews":{"nodes":[{"state":"CHANGES_REQUESTED"}]}}]}}}`)
+	}))
+	defer srv.Close()
+	prs, err := New(srv.URL, "tok").MyOpenPRs(context.Background(), "jflowers", func(p PR) bool { return !p.Draft })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searches != 2 || details != 1 || len(prs) != 2 {
+		t.Fatalf("searches=%d details=%d prs=%+v", searches, details, prs)
+	}
+	if p := prs[0]; !p.Detailed || p.ChecksState != "SUCCESS" || p.Labels[0] != "docs" || p.Approvals != 2 || p.MergeStateStatus != "CLEAN" {
+		t.Errorf("pr0 = %+v", p)
+	}
+	if p := prs[1]; p.Detailed || p.ChangesReqs != 1 {
+		t.Errorf("pr1 = %+v", p)
+	}
+}
+
+func TestGraphQLRejectsMutations(t *testing.T) {
+	err := New("http://unused", "tok").GraphQL(context.Background(), "mutation { x }", nil, &struct{}{})
+	if err == nil {
+		t.Fatal("mutations must be refused")
+	}
+}
+
+func TestZeroSinceOmitted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("since") {
+			t.Errorf("zero since sent: %s", r.URL)
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, "tok").IssueComments(context.Background(), "o/r", 1, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+}

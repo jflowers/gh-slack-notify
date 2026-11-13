@@ -1,0 +1,152 @@
+// Package fake is an in-memory GitHub for tests.
+package fake
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/jflowers/gh-slack-notify/internal/github"
+)
+
+// Thread is one issue/PR with its activity.
+type Thread struct {
+	Issue          github.Issue
+	Comments       []github.Comment
+	Reviews        []github.Review
+	ReviewComments []github.Comment
+	UpdatedAt      time.Time
+}
+
+// GitHub implements engine.GitHub over in-memory threads.
+type GitHub struct {
+	mu      sync.Mutex
+	Threads map[string]*Thread // key "owner/name#N"
+	PRs     []github.PR
+	Errs    map[string]error // key → error returned by Issue()
+	Calls   int
+}
+
+func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
+
+// New returns an empty fake.
+func New() *GitHub {
+	return &GitHub{Threads: map[string]*Thread{}, Errs: map[string]error{}}
+}
+
+// Put adds or replaces a thread.
+func (g *GitHub) Put(repo string, t *Thread) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Threads[key(repo, t.Issue.Number)] = t
+}
+
+func (g *GitHub) thread(repo string, n int) (*Thread, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.Calls++
+	if err := g.Errs[key(repo, n)]; err != nil {
+		return nil, err
+	}
+	t, ok := g.Threads[key(repo, n)]
+	if !ok {
+		return nil, &github.APIError{Status: 404, Path: key(repo, n), Message: "Not Found"}
+	}
+	return t, nil
+}
+
+func (g *GitHub) Issue(_ context.Context, repo string, n int) (github.Issue, error) {
+	t, err := g.thread(repo, n)
+	if err != nil {
+		return github.Issue{}, err
+	}
+	return t.Issue, nil
+}
+
+func (g *GitHub) IssueComments(_ context.Context, repo string, n int, since time.Time) ([]github.Comment, error) {
+	t, err := g.thread(repo, n)
+	if err != nil {
+		return nil, err
+	}
+	var out []github.Comment
+	for _, c := range t.Comments {
+		if !c.CreatedAt.Before(since) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (g *GitHub) Reviews(_ context.Context, repo string, n int) ([]github.Review, error) {
+	t, err := g.thread(repo, n)
+	if err != nil {
+		return nil, err
+	}
+	return t.Reviews, nil
+}
+
+func (g *GitHub) ReviewComments(_ context.Context, repo string, n int, since time.Time) ([]github.Comment, error) {
+	t, err := g.thread(repo, n)
+	if err != nil {
+		return nil, err
+	}
+	var out []github.Comment
+	for _, c := range t.ReviewComments {
+		if !c.CreatedAt.Before(since) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (g *GitHub) Notifications(_ context.Context, since time.Time, _ string) (github.NotificationsResult, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var res github.NotificationsResult
+	keys := make([]string, 0, len(g.Threads))
+	for k := range g.Threads {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		t := g.Threads[k]
+		if t.UpdatedAt.Before(since) {
+			continue
+		}
+		var n github.Notification
+		n.Repository.FullName = repoOf(k)
+		n.Subject.Type = "Issue"
+		if t.Issue.PullRequest != nil {
+			n.Subject.Type = "PullRequest"
+		}
+		n.Subject.URL = fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", repoOf(k), t.Issue.Number)
+		n.UpdatedAt = t.UpdatedAt
+		res.Threads = append(res.Threads, n)
+	}
+	return res, nil
+}
+
+func (g *GitHub) MyOpenPRs(_ context.Context, _ string, detail func(github.PR) bool) ([]github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := append([]github.PR(nil), g.PRs...)
+	for i := range out { // mimic the client: details only where asked
+		if detail == nil || !detail(out[i]) {
+			out[i].Detailed, out[i].Mergeable, out[i].MergeStateStatus, out[i].ChecksState, out[i].HeadSHA = false, "", "", "", ""
+		} else {
+			out[i].Detailed = true
+		}
+	}
+	return out, nil
+}
+
+func repoOf(k string) string {
+	for i := len(k) - 1; i >= 0; i-- {
+		if k[i] == '#' {
+			return k[:i]
+		}
+	}
+	return k
+}

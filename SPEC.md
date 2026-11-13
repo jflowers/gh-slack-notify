@@ -1,6 +1,6 @@
 # gh-slack-notify — spec
 
-Status: draft, 2026-11-13. Owner: jflowers.
+Status: M1 (engine) implemented, 2026-11-13. Owner: jflowers.
 
 A small always-on daemon that watches GitHub on my behalf and sends Slack
 messages for the handful of events I actually care about, with rules that
@@ -83,11 +83,19 @@ the threads (issues/PRs) that changed and why I'm subscribed (`reason`: `mention
 
 ### 3.2 My open PRs (ready to merge)
 
-Every cycle, one GraphQL search:
-`is:pr is:open author:jflowers archived:false` → for each PR: `isDraft`,
-`mergeable`, `mergeStateStatus`, `reviewDecision`, `statusCheckRollup.state`,
-`headRefOid`. One query costs about 1 point of the 5,000 points/hour GraphQL
-budget.
+GitHub works out mergeability separately for each PR, so asking for it in a
+search is slow. With about 80 open PRs, 50-PR pages that included
+`mergeStateStatus` and check rollups timed out with HTTP 502. So each cycle
+runs two queries:
+
+1. **A cheap search** (100 per page):
+   `is:pr is:open author:jflowers archived:false` →
+   `isDraft`, `reviewDecision`, labels, and `latestOpinionatedReviews` states.
+   This took about 8 s for 77 PRs.
+2. **Details** (`nodes(ids:)`, 20 at a time), only for PRs that could be
+   ready: not drafts, and approved when `require_approval` is on (§4.3).
+   Fetches `mergeable`, `mergeStateStatus`, `headRefOid` and
+   `statusCheckRollup.state`. In practice this covered about 5 of 77 PRs.
 
 ### 3.3 Auth
 
@@ -109,6 +117,10 @@ and its `id` comes from GitHub (`comment:123`, `review:456`,
 
 - Events whose actor is me are dropped (`ignore_self = true`).
 - Edits are ignored. Only newly created comments and reviews count.
+- Dismissed and pending reviews produce nothing, and neither do their inline
+  comments.
+- Each cycle re-reads the last 2 minutes, because GitHub can show items late.
+  Dedupe drops the repeats. Threads are fetched 6 at a time.
 - First run doesn't backfill: watermarks start at "now" unless the daemon is
   started with `--backfill 24h`.
 
@@ -132,7 +144,11 @@ failed check. "Ready" means:
 - `mergeable == MERGEABLE` and `mergeStateStatus == CLEAN` (GitHub has
   already applied branch protection, required checks and required reviews),
   and
-- the optional extra checks, for repos without branch protection:
+- the optional extra checks, for repos without branch protection.
+  "Approved" means `reviewDecision == APPROVED`. If `reviewDecision` is null,
+  which GitHub does whenever branch protection doesn't require reviews (true
+  for most of my PRs), it means at least one approval and no change requests
+  among the latest opinionated reviews:
 
 ```toml
 [ready_to_merge]

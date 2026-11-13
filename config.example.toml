@@ -1,0 +1,45 @@
+# gh-slack-notify example config. Copy to ~/.config/gh-slack-notify/config.toml
+# (or /etc/gh-slack-notify/config.toml on the server). No secrets go here.
+
+[github]
+user = "jflowers"
+# poll_interval = "60s"
+
+[slack]
+# Your Slack member ID: profile → ⋯ → Copy member ID.
+# dm_user = "U0123456789"
+
+# Baseline for every event, before rules.
+[defaults]
+events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge"]
+route = ["dm"]
+ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitive
+
+[ready_to_merge]
+require_approval = true       # reviewDecision must be APPROVED
+require_checks = true         # check rollup must be SUCCESS (no checks counts as success)
+
+# Rules run top to bottom. Every matching rule applies, and for each field the
+# LAST matching rule wins, so put broad rules first and narrow ones after.
+
+[[rule]]
+name = "complytime goes to its channel"
+[rule.match]
+orgs = ["complytime"]
+[rule.then]
+route = ["#gh-complytime"]
+
+[[rule]]
+name = "opendatahub: only mentions and reviews"
+[rule.match]
+orgs = ["opendatahub-io"]
+events = ["comment", "ready_to_merge"]
+[rule.then]
+notify = false
+
+[[rule]]
+name = "my own repos: I want the review bots too"
+[rule.match]
+repos = ["jflowers/*"]
+[rule.then]
+ignore_authors = []
