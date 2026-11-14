@@ -1,6 +1,6 @@
 # gh-slack-notify — spec
 
-Status: M1 (engine), M2 (delivery) and M3 (mini1 deploy) implemented, 2026-11-14. Owner: jflowers.
+Status: M1 (engine), M2 (delivery) and M3 (mini1 deploy via mise + chezmoi) implemented, 2026-11-14. Owner: jflowers.
 
 A small always-on daemon that watches GitHub on my behalf and sends Slack
 messages for the handful of events I actually care about, with rules that
@@ -161,9 +161,10 @@ change" and look again next cycle.
 
 ## 5. Configuration and rules
 
-The file is `/etc/gh-slack-notify/config.toml` and holds no secrets. It's
-reloaded on SIGHUP and when the file changes. An invalid config is rejected,
-the previous config stays active, and an error goes to my DM.
+The file is `~/.config/gh-slack-notify/config.toml` and holds no tokens. It's
+reloaded on SIGHUP (on mini1, chezmoi restarts the service when it changes).
+An invalid config is rejected on reload, the previous config stays active,
+and an error goes to my DM.
 
 ```toml
 [github]
@@ -285,7 +286,8 @@ events so they always come through.
 
 ## 7. State
 
-SQLite at `/var/lib/gh-slack-notify/state.db`, schema versioned with
+SQLite at `~/.local/state/gh-slack-notify/state.db` (the unit's
+`StateDirectory`), schema versioned with
 `PRAGMA user_version`:
 
 | Table | Purpose |
@@ -313,44 +315,37 @@ undelivered after 24 h are dropped with a warning. A permanent failure
 
 ### 8.1 Service
 
-A systemd **system** unit ([deploy/gh-slack-notify.service](deploy/gh-slack-notify.service)),
-so no user session or linger is needed. Its key settings:
+mini1 runs it the way the fleet runs herdr: a systemd **user** unit managed
+by chezmoi, under jflowers (linger, set by Ansible, keeps it running with
+no login). Everything lives in the dotfiles repo:
 
-```ini
-ExecStart=/usr/local/bin/gh-slack-notify run --config /etc/gh-slack-notify/config.toml
-ExecReload=/bin/kill -HUP $MAINPID
-DynamicUser=yes
-StateDirectory=gh-slack-notify
-LoadCredential=github-token:/etc/gh-slack-notify/credentials/github-token
-LoadCredential=slack-token:/etc/gh-slack-notify/credentials/slack-token
-Restart=always
-```
+| Piece | Where (dotfiles) | Notes |
+|---|---|---|
+| Binary | `dot_config/mise/config.toml`: `"go:github.com/jflowers/gh-slack-notify/cmd/gh-slack-notify" = "0.1.0"` | built from source like ghws (private repo, `GOPRIVATE`); on every fleet machine, which also gives the hub `explain` and `check` |
+| Unit | `dot_config/systemd/user/gh-slack-notify.service` | mini1 only; `bash -lc` for mise's PATH, like herdr |
+| Config | `dot_config/gh-slack-notify/config.toml` | mini1, hub and workstation |
+| Tokens | `secrets/gh-slack-notify.age` (`GITHUB_TOKEN`, `SLACK_BOT_TOKEN`) | age-encrypted to mini1 plus the machines that edit it |
+| Apply | `run_onchange_after_35-gh-slack-notify.sh.tmpl` | mini1 only; re-encrypts the tokens with `systemd-creds` and restarts when the unit, pin, config or secret changes |
 
-It also turns on most of systemd's sandboxing (`ProtectSystem=strict`, no
-capabilities, `@system-service` syscalls only, IPv4/IPv6/Unix sockets only,
-`MemoryMax=128M`). `~@resources` is left out because the Go runtime calls
-`setrlimit` at start.
+**Tokens.** On mini1 the apply script decrypts the age file and re-encrypts
+each token with `systemd-creds --user encrypt`, which binds it to mini1's
+host key (no TPM on a 2014 Mac mini) and to jflowers. The unit loads them
+with `LoadCredentialEncrypted=` into `$CREDENTIALS_DIRECTORY`, so no
+plaintext token is stored on mini1, and the `.cred` files are useless on
+any other machine or in a backup. Anything running as jflowers on mini1 can
+still ask systemd to decrypt them; that's accepted because mini1 runs no
+agents. A root-owned system service would be the only way to hide them from
+jflowers. Needs systemd 256 or later (user-scoped credentials).
 
-The tokens sit in root-only files (0600). systemd hands them to the service
-in `$CREDENTIALS_DIRECTORY`, so neither jflowers nor anything running as
-jflowers on mini1 can read them. With `DynamicUser` the service gets a
-throwaway user, so no account has to be created. The config is 0644: it
-holds no secrets except the heartbeat URL, which only lets someone ping it.
+### 8.2 Deploy and change
 
-### 8.2 Deploy
-
-From the Mac, with the [Makefile](Makefile) (`HOST` defaults to `mini1`):
-
-| Target | Does |
-|---|---|
-| `make deploy` | cross-builds `linux/amd64`, copies the binary and unit, verifies the unit with `systemd-analyze`, installs, and restarts (only once config and tokens exist) |
-| `make push-config` | validates `~/.config/gh-slack-notify/config.toml` locally, installs it, and reloads (SIGHUP) |
-| `make push-secrets` | copies both tokens from the Mac's Keychain into the root-only credential files, through a 0600 file in `/dev/shm`, never on a command line |
-| `make status`, `make logs` | `systemctl status`, `journalctl -f` |
-
-Each target that installs something asks for jflowers' sudo password on
-mini1 once. An Ansible role in the dotfiles can take over later if this
-becomes part of the OS layer.
+- **New version:** tag `vX.Y.Z` here, bump the pin in the dotfiles, commit.
+  gh-hud's fleet coordinator rolls it out like any other pin (`chezmoi
+  update` → `mise install`), and the apply script restarts the service.
+- **Config change:** edit `dot_config/gh-slack-notify/config.toml` in the
+  dotfiles and commit; the same rollout restarts the service on mini1.
+- **Token change:** `secrets/encrypt.sh edit gh-slack-notify`, commit.
+- **Watch it:** `ssh mini1 journalctl --user -u gh-slack-notify -f`.
 
 ### 8.3 Health
 
@@ -403,7 +398,7 @@ Funnel). A second runtime (cloud worker) behind the same engine.
    `explain`, `check`.
 2. **M2 — delivery:** Slack DM and channels, Block Kit messages, the `run`
    loop, hot reload.
-3. **M3 — mini1:** systemd unit, `make deploy`, credentials,
+3. **M3 — mini1:** systemd user unit via chezmoi and mise, encrypted credentials,
    healthchecks.io, self-reported errors.
 4. **M4 — polish:** quiet hours and digest, `thread_by_item`.
 
