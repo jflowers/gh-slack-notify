@@ -172,3 +172,56 @@ func TestZeroSinceOmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRetriesGatewayErrors(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch {
+		case r.URL.Path == "/graphql" && calls == 1:
+			w.WriteHeader(http.StatusBadGateway)
+			io.WriteString(w, "<html><body><h1>502 Bad Gateway</h1></body></html>")
+		case r.URL.Path == "/graphql":
+			b, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(b), "viewer") {
+				t.Errorf("retry lost the request body: %q", b)
+			}
+			io.WriteString(w, `{"data":{"viewer":{"login":"jflowers"}}}`)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+			io.WriteString(w, "<html>nope</html>")
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "t")
+	c.RetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+
+	var out struct{ Viewer struct{ Login string } }
+	if err := c.GraphQL(context.Background(), `query { viewer { login } }`, nil, &out); err != nil || out.Viewer.Login != "jflowers" {
+		t.Fatalf("one 502 should be retried: %v %+v", err, out)
+	}
+
+	calls = 0
+	_, err := c.Issue(context.Background(), "o/r", 1)
+	if calls != 3 {
+		t.Errorf("want 1 try + 2 retries, got %d calls", calls)
+	}
+	if err == nil || strings.Contains(err.Error(), "<html") || !strings.Contains(err.Error(), "Bad Gateway") {
+		t.Errorf("error should be short and readable: %v", err)
+	}
+}
+
+func TestNoRetryOnClientErrors(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"Not Found"}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "t")
+	c.RetryDelays = []time.Duration{time.Millisecond}
+	if _, err := c.Issue(context.Background(), "o/r", 1); !IsNotFound(err) || calls != 1 {
+		t.Fatalf("404 must not be retried: %v, %d calls", err, calls)
+	}
+}

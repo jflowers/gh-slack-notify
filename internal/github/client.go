@@ -22,6 +22,10 @@ type Client struct {
 	BaseURL string // e.g. https://api.github.com
 	Token   string
 	HTTP    *http.Client
+	// RetryDelays are the waits before retrying a gateway error (502, 503,
+	// 504) or a network failure. GitHub's GraphQL search in particular
+	// times out now and then and usually succeeds right after.
+	RetryDelays []time.Duration
 }
 
 // New returns a client for baseURL with a sane timeout.
@@ -30,6 +34,8 @@ func New(baseURL, token string) *Client {
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		Token:   token,
 		HTTP:    &http.Client{Timeout: 30 * time.Second},
+
+		RetryDelays: []time.Duration{2 * time.Second, 5 * time.Second},
 	}
 }
 
@@ -71,8 +77,47 @@ type Response struct {
 	next         string
 }
 
-func (c *Client) do(ctx context.Context, method, rawURL string, body io.Reader, hdr http.Header, out any) (*Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+// do sends one request, retrying gateway errors. Every request this client
+// makes is a read (GETs, and GraphQL queries), so retrying is always safe.
+func (c *Client) do(ctx context.Context, method, rawURL string, body []byte, hdr http.Header, out any) (*Response, error) {
+	for attempt := 0; ; attempt++ {
+		r, err := c.once(ctx, method, rawURL, body, hdr, out)
+		if !retryable(ctx, err) || attempt >= len(c.RetryDelays) {
+			return r, err
+		}
+		t := time.NewTimer(c.RetryDelays[attempt])
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return r, err
+		case <-t.C:
+		}
+	}
+}
+
+func retryable(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.Status == http.StatusBadGateway || ae.Status == http.StatusServiceUnavailable || ae.Status == http.StatusGatewayTimeout
+	}
+	var de *decodeError
+	return !errors.As(err, &de) // network trouble: retry; a body we can't parse: don't
+}
+
+type decodeError struct{ err error }
+
+func (e *decodeError) Error() string { return e.err.Error() }
+func (e *decodeError) Unwrap() error { return e.err }
+
+func (c *Client) once(ctx context.Context, method, rawURL string, body []byte, hdr http.Header, out any) (*Response, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +154,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body io.Reader, 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		ae := &APIError{Status: resp.StatusCode, Path: req.URL.Path, Message: apiMessage(b)}
+		ae := &APIError{Status: resp.StatusCode, Path: req.URL.Path, Message: apiMessage(resp.StatusCode, b)}
 		if sso := resp.Header.Get("X-GitHub-SSO"); strings.HasPrefix(sso, "required") {
 			_, u, _ := strings.Cut(sso, "url=")
 			ae.SSOURL = strings.TrimSpace(u)
@@ -127,20 +172,24 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body io.Reader, 
 	}
 	if out != nil {
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return r, fmt.Errorf("%s: decode: %w", req.URL.Path, err)
+			return r, &decodeError{fmt.Errorf("%s: decode: %w", req.URL.Path, err)}
 		}
 	}
 	return r, nil
 }
 
-func apiMessage(b []byte) string {
+func apiMessage(status int, b []byte) string {
 	var m struct {
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(b, &m) == nil && m.Message != "" {
 		return m.Message
 	}
-	return strings.TrimSpace(string(b))
+	s := strings.TrimSpace(string(b))
+	if s == "" || strings.HasPrefix(s, "<") { // an HTML error page from the gateway
+		return http.StatusText(status)
+	}
+	return s
 }
 
 var linkNext = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
@@ -206,7 +255,7 @@ func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any,
 		"Content-Type": {"application/json"},
 		"Accept":       {"application/vnd.github.merge-info-preview+json"},
 	}
-	if _, err := c.do(ctx, http.MethodPost, c.BaseURL+"/graphql", bytes.NewReader(body), hdr, &env); err != nil {
+	if _, err := c.do(ctx, http.MethodPost, c.BaseURL+"/graphql", body, hdr, &env); err != nil {
 		return err
 	}
 	if len(env.Errors) > 0 && len(env.Data) == 0 {
