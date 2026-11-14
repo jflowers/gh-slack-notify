@@ -24,7 +24,7 @@ func TestRunWaitsBacksOffAndReloads(t *testing.T) {
 			h.e.Config.GitHub.PollInterval.Duration = 2 * time.Minute
 			return nil
 		},
-		After: func(Report, error) { cycles++ },
+		After: func(context.Context, Report, error, int) { cycles++ },
 		Sleep: func(_ context.Context, d time.Duration, _ <-chan struct{}) bool {
 			waits = append(waits, d)
 			h.advance(d)

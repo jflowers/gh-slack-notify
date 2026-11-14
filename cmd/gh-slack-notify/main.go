@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 	"github.com/jflowers/gh-slack-notify/internal/config"
 	"github.com/jflowers/gh-slack-notify/internal/engine"
 	"github.com/jflowers/gh-slack-notify/internal/github"
+	"github.com/jflowers/gh-slack-notify/internal/health"
 	"github.com/jflowers/gh-slack-notify/internal/render"
 	"github.com/jflowers/gh-slack-notify/internal/slack"
 	"github.com/jflowers/gh-slack-notify/internal/state"
@@ -41,6 +43,8 @@ Commands:
                                           run one poll cycle; --dry-run prints instead of sending
   explain <github-issue-or-pr-url>        show the events and rule decisions for one thread
   check                                   validate config and both tokens, open the DM
+  validate                                check the config file only (no network)
+  version                                 print the build version
   test-slack [route]                      send a test message to a route (default: dm)
 
 Global flags:
@@ -59,6 +63,9 @@ Keychain items use service "gh-slack-notify" and account "github-token" or
   security add-generic-password -U -s gh-slack-notify -a slack-token -w
   -v                        debug logging
 `
+
+// version is set at build time with -ldflags "-X main.version=…".
+var version = "dev"
 
 type globals struct {
 	configPath string
@@ -117,6 +124,16 @@ func run(args []string, out io.Writer) error {
 		return cmdExplain(ctx, g, rest, out)
 	case "check":
 		return cmdCheck(ctx, g, rest, out)
+	case "validate":
+		cfg, err := config.Load(configPath(g))
+		if err != nil {
+			return fmt.Errorf("config %s: %w", configPath(g), err)
+		}
+		fmt.Fprintf(out, "%s: valid (user %s, %d rule(s))\n", configPath(g), cfg.GitHub.User, len(cfg.Rules))
+		return nil
+	case "version":
+		fmt.Fprintln(out, version)
+		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
 		return nil
@@ -358,10 +375,27 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 		}
 	}()
 
-	log.Info("starting", "user", e.Config.GitHub.User, "config", path, "rules", len(e.Config.Rules),
+	mon := &health.Monitor{
+		HeartbeatURL: func() string { return e.Config.Health.HeartbeatURL },
+		AlertsOn:     func() bool { return e.Config.AlertsOn() && sink.DMUser != "" },
+		Notify: func(ctx context.Context, text string) error {
+			_, err := sink.Test(ctx, "dm", text)
+			return err
+		},
+		Describe: slack.Describe,
+		HTTP:     &http.Client{Timeout: 10 * time.Second},
+		Log:      log,
+	}
+	if e.Config.Health.HeartbeatURL == "" {
+		log.Warn("health.heartbeat_url is not set; nothing will notice if this daemon stops")
+	}
+
+	log.Info("starting", "version", version, "user", e.Config.GitHub.User, "config", path, "rules", len(e.Config.Rules),
 		"poll_interval", e.Config.GitHub.PollInterval.Duration)
 	err = e.Run(ctx, engine.RunHooks{
-		Reload: reload,
+		Reload:       reload,
+		After:        mon.Cycle,
+		ReloadFailed: mon.ReloadFailed,
 		Apply: func() error {
 			cfg, err := config.Load(path)
 			if err != nil {
@@ -409,6 +443,15 @@ func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) 
 	}
 	fmt.Fprintf(out, "sent to %s (channel %s, ts %s)\n", route, p.Channel, p.TS)
 	return nil
+}
+
+// redactURL shows a heartbeat URL's host but hides its secret path.
+func redactURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "(unparseable URL)"
+	}
+	return u.Scheme + "://" + u.Host + "/…"
 }
 
 var threadURL = regexp.MustCompile(`^/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)`)
@@ -530,6 +573,18 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 			}
 			fail("%s requires SAML SSO authorization for this token (github.com/settings/tokens → Configure SSO)", name)
 		}
+	}
+
+	fmt.Fprintln(out, "Health")
+	if cfg.Health.HeartbeatURL == "" {
+		warn("health.heartbeat_url is not set: nothing will notice if the daemon stops")
+	} else {
+		ok("heartbeat goes to %s after each healthy cycle", redactURL(cfg.Health.HeartbeatURL))
+	}
+	if cfg.AlertsOn() && cfg.Slack.DMUser != "" {
+		ok("problems a human must fix are DMed to %s (at most hourly per kind)", cfg.Slack.DMUser)
+	} else {
+		warn("error DMs are off (health.alerts = false, or no slack.dm_user)")
 	}
 
 	fmt.Fprintln(out, "State")

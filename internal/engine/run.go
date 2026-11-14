@@ -13,8 +13,11 @@ type RunHooks struct {
 	// loop's goroutine between cycles, so it may replace Config and the sink's
 	// settings without locking. On error the old config stays in force.
 	Apply func() error
-	// After is called with each cycle's report (heartbeats arrive in M3).
-	After func(Report, error)
+	// After is called with each cycle's report and its consecutive-failure
+	// count (heartbeats and alerts hang off this).
+	After func(ctx context.Context, rep Report, err error, failures int)
+	// ReloadFailed is called when Apply fails.
+	ReloadFailed func(ctx context.Context, err error)
 	// Sleep waits d or until ctx ends or reload fires; tests replace it.
 	Sleep func(ctx context.Context, d time.Duration, reload <-chan struct{}) (reloaded bool)
 }
@@ -35,20 +38,25 @@ func (e *Engine) Run(ctx context.Context, h RunHooks) error {
 			return nil
 		}
 		e.logCycle(rep, err)
+		if err != nil || rep.SourceFailed {
+			failures++
+		} else {
+			failures = 0
+		}
 		if h.After != nil {
-			h.After(rep, err)
+			h.After(ctx, rep, err, failures)
 		}
 
 		wait := max(e.Config.GitHub.PollInterval.Duration, rep.PollInterval)
-		if err != nil || rep.SourceFailed {
-			failures++
+		if failures > 0 {
 			wait = max(wait, backoff(failures-1))
-		} else {
-			failures = 0
 		}
 		if sleep(ctx, wait, h.Reload) && h.Apply != nil {
 			if err := h.Apply(); err != nil {
 				e.log().Error("config reload failed; keeping the previous config", "err", err)
+				if h.ReloadFailed != nil {
+					h.ReloadFailed(ctx, err)
+				}
 			} else {
 				e.log().Info("config reloaded", "rules", len(e.Config.Rules))
 			}

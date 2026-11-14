@@ -7,8 +7,8 @@ that become ready to merge. Rules can differ per org and per repo.
 It runs as an always-on polling daemon (systemd on a small Linux box) and
 needs nothing installed in any GitHub org.
 
-Status: M1 (engine) and M2 (Slack delivery and the `run` loop) are done.
-Deploying to mini1 is milestone M3. See [SPEC.md](SPEC.md).
+Status: M1–M3 are done (engine, Slack delivery, mini1 deployment). Quiet
+hours and threading are M4. See [SPEC.md](SPEC.md).
 
 ## Slack setup
 
@@ -63,3 +63,28 @@ most one message and a Slack outage loses nothing: queued events retry with
 backoff (30 s doubling to 10 min, longer if Slack sends `Retry-After`) for up
 to 24 hours. Errors that won't fix themselves, like `not_in_channel`, drop
 only the route they happened on and are logged.
+
+## Deploy to mini1
+
+One-time setup on the Mac:
+
+1. Make a **classic** GitHub PAT with the `repo` and `notifications` scopes
+   (fine-grained tokens can't read notifications), authorize it for any SSO
+   orgs, and store it: `security add-generic-password -U -s gh-slack-notify -a github-token -w`
+   (local runs will then use it too, instead of `gh auth token`).
+2. Make a healthchecks.io check (period 2 min, grace 5 min), connect its Slack
+   integration, and put its ping URL in `health.heartbeat_url`.
+3. `ssh mini1 true` once to accept mini1's host key.
+
+Then (each step asks for your sudo password on mini1):
+
+```bash
+make deploy         # binary + systemd unit; installs, doesn't start yet
+make push-config    # validates and installs your config
+make push-secrets   # both tokens from the Keychain → root-only files
+make deploy         # now starts it, and shows its status
+make logs           # follow it
+```
+
+Later, `make deploy` ships a new build and `make push-config` a config
+change (reloaded without a restart).

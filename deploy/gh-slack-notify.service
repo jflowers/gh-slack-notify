@@ -1,0 +1,55 @@
+[Unit]
+Description=gh-slack-notify: Slack notifications for GitHub activity
+Documentation=https://github.com/jflowers/gh-slack-notify
+After=network-online.target
+Wants=network-online.target
+# Keep retrying forever: a long network outage must not leave it stopped.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gh-slack-notify run --config /etc/gh-slack-notify/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=10
+
+# A throwaway user per run; state lives in /var/lib/gh-slack-notify.
+DynamicUser=yes
+StateDirectory=gh-slack-notify
+StateDirectoryMode=0700
+UMask=0077
+
+# Root-only token files, handed over in $CREDENTIALS_DIRECTORY.
+LoadCredential=github-token:/etc/gh-slack-notify/credentials/github-token
+LoadCredential=slack-token:/etc/gh-slack-notify/credentials/slack-token
+
+# Hardening: it only needs to read its config, write its state, and make
+# outbound HTTPS requests.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Not ~@resources: the Go runtime raises RLIMIT_NOFILE with setrlimit at start.
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

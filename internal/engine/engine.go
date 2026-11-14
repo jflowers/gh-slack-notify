@@ -39,6 +39,12 @@ type GitHub interface {
 	MyOpenPRs(ctx context.Context, login string, detail func(github.PR) bool) ([]github.PR, error)
 }
 
+// RouteError is a delivery that failed permanently on one route.
+type RouteError struct {
+	Route string
+	Err   error
+}
+
 // Sink delivers a notification to one route and says where it landed.
 type Sink interface {
 	Deliver(ctx context.Context, e event.Event, route string) (channel, ts string, err error)
@@ -90,6 +96,8 @@ type Report struct {
 	Warnings     []string
 	PollInterval time.Duration // GitHub's requested minimum, if any
 	SourceFailed bool          // the notifications feed or the PR query failed
+	Errors       []error       // GitHub errors behind the warnings, for alerting
+	Dropped      []RouteError  // routes that failed for good this cycle
 
 	Delivered int   // messages posted this cycle (including retries)
 	Backlog   int   // events still waiting in the outbox
@@ -239,6 +247,7 @@ func (e *Engine) Flush(ctx context.Context, rep *Report) error {
 			case is(e.Errors.Permanent, err):
 				lastPerm = err.Error()
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s → %s: %v (dropped)", ev.ID, route, err))
+				rep.Dropped = append(rep.Dropped, RouteError{Route: route, Err: err})
 				if err := e.DB.Delivered(ctx, q.ID, route, "", "", err.Error(), now); err != nil {
 					return err
 				}
@@ -301,6 +310,7 @@ func (e *Engine) pollThreads(ctx context.Context, tx *state.Tx, rep *Report, not
 	res, err := e.GitHub.Notifications(ctx, notifSince.Add(-Overlap), lastMod)
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "notifications: "+err.Error())
+		rep.Errors = append(rep.Errors, err)
 		rep.SourceFailed = true
 		return nil
 	}
@@ -366,6 +376,7 @@ func (e *Engine) pollThreads(ctx context.Context, tx *state.Tx, rep *Report, not
 					allOK = false // retry next cycle; a deleted thread is just skipped
 				}
 				rep.Warnings = append(rep.Warnings, j.key+": "+j.err.Error())
+				rep.Errors = append(rep.Errors, j.err)
 				continue
 			}
 			out = append(out, j.evs...)
@@ -396,6 +407,7 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 	prs, err := e.GitHub.MyOpenPRs(ctx, e.Config.GitHub.User, func(p github.PR) bool { return classify.NeedsDetail(p, rr) })
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "open PRs: "+err.Error())
+		rep.Errors = append(rep.Errors, err)
 		rep.SourceFailed = true
 		return nil
 	}
