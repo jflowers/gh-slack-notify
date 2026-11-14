@@ -29,11 +29,12 @@ type PR struct {
 	HeadSHA          string
 }
 
-// One search page of 100 with cheap fields takes ~8 s for ~80 PRs; adding
-// mergeStateStatus and check rollups to the search made 50-PR pages time out
-// (HTTP 502), so those come from a second, targeted query.
+// A search page of 100 with cheap fields took ~8 s, close to GitHub's 10 s
+// GraphQL limit, and sometimes came back 502; pages of 40 stay well under.
+// mergeStateStatus and check rollups made even 50-PR pages time out, so
+// those come from a second, targeted query.
 const myPRsQuery = `query($q: String!, $after: String) {
-  search(query: $q, type: ISSUE, first: 100, after: $after) {
+  search(query: $q, type: ISSUE, first: 40, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
