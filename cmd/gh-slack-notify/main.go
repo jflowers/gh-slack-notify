@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,9 +50,13 @@ Global flags:
   --state PATH              state database (default: $STATE_DIRECTORY/state.db or
                             ~/.local/state/gh-slack-notify/state.db)
   --github-token-file PATH  GitHub token file (default: $CREDENTIALS_DIRECTORY/github-token,
-                            then $GITHUB_TOKEN, then 'gh auth token')
+                            then $GITHUB_TOKEN, then the macOS Keychain, then 'gh auth token')
   --slack-token-file PATH   Slack bot token file (default: $CREDENTIALS_DIRECTORY/slack-token,
-                            then $SLACK_BOT_TOKEN)
+                            then $SLACK_BOT_TOKEN, then the macOS Keychain)
+
+Keychain items use service "gh-slack-notify" and account "github-token" or
+"slack-token". Store one without it touching your shell history:
+  security add-generic-password -U -s gh-slack-notify -a slack-token -w
   -v                        debug logging
 `
 
@@ -134,8 +139,24 @@ func configPath(g globals) string {
 	return filepath.Join(home, ".config", "gh-slack-notify", "config.toml")
 }
 
-// githubToken resolves the token and says where it came from.
-func githubToken(g globals) (token, source string, err error) {
+// KeychainService is the macOS Keychain service the tokens are stored
+// under, one item per token, with the account set to the token's name.
+const KeychainService = "gh-slack-notify"
+
+// keychainLookup reads a generic password from the login keychain. It is a
+// variable so tests can stub it out.
+var keychainLookup = func(account string) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", errors.New("keychain is macOS only")
+	}
+	b, err := exec.Command("security", "find-generic-password", "-s", KeychainService, "-a", account, "-w").Output()
+	return strings.TrimSpace(string(b)), err
+}
+
+// resolveToken finds a secret, trying in order: the flag's file, the
+// systemd credential, the environment variable, then the macOS Keychain.
+// It says where the token came from ("" if nowhere).
+func resolveToken(name, flagFile, envVar string) (token, source string, err error) {
 	read := func(p string) (string, error) {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -147,54 +168,54 @@ func githubToken(g globals) (token, source string, err error) {
 		}
 		return t, nil
 	}
-	if g.tokenFile != "" {
-		t, err := read(g.tokenFile)
-		return t, g.tokenFile, err
+	if flagFile != "" {
+		t, err := read(flagFile)
+		return t, flagFile, err
 	}
 	if d := os.Getenv("CREDENTIALS_DIRECTORY"); d != "" {
-		p := filepath.Join(d, "github-token")
+		p := filepath.Join(d, name)
 		if _, err := os.Stat(p); err == nil {
 			t, err := read(p)
-			return t, "systemd credential github-token", err
+			return t, "systemd credential " + name, err
 		}
 	}
-	if t := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); t != "" {
-		return t, "$GITHUB_TOKEN", nil
+	if t := strings.TrimSpace(os.Getenv(envVar)); t != "" {
+		return t, "$" + envVar, nil
+	}
+	if t, err := keychainLookup(name); err == nil && t != "" {
+		return t, "macOS Keychain (" + KeychainService + "/" + name + ")", nil
+	}
+	return "", "", nil
+}
+
+const keychainHint = "security add-generic-password -U -s " + KeychainService + " -a %s -w"
+
+// githubToken resolves the GitHub token and says where it came from.
+func githubToken(g globals) (token, source string, err error) {
+	t, src, err := resolveToken("github-token", g.tokenFile, "GITHUB_TOKEN")
+	if err != nil || t != "" {
+		return t, src, err
 	}
 	b, err := exec.Command("gh", "auth", "token").Output()
 	if err == nil && strings.TrimSpace(string(b)) != "" {
 		return strings.TrimSpace(string(b)), "gh auth token (dev fallback)", nil
 	}
-	return "", "", errors.New("no GitHub token: pass --github-token-file, set GITHUB_TOKEN, or log in with gh")
+	return "", "", fmt.Errorf("no GitHub token: store one with `"+keychainHint+"`, pass --github-token-file, set GITHUB_TOKEN, or log in with gh", "github-token")
 }
 
 // slackToken resolves the bot token and says where it came from.
 func slackToken(g globals) (token, source string, err error) {
-	var t string
-	switch {
-	case g.slackFile != "":
-		source = g.slackFile
-	case os.Getenv("CREDENTIALS_DIRECTORY") != "":
-		p := filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), "slack-token")
-		if _, err := os.Stat(p); err == nil {
-			source = p
-		}
+	t, src, err := resolveToken("slack-token", g.slackFile, "SLACK_BOT_TOKEN")
+	if err != nil {
+		return "", "", err
 	}
-	if source != "" {
-		b, err := os.ReadFile(source)
-		if err != nil {
-			return "", "", err
-		}
-		t = strings.TrimSpace(string(b))
-	} else if t = strings.TrimSpace(os.Getenv("SLACK_BOT_TOKEN")); t != "" {
-		source = "$SLACK_BOT_TOKEN"
-	} else {
-		return "", "", errors.New("no Slack token: pass --slack-token-file or set SLACK_BOT_TOKEN")
+	if t == "" {
+		return "", "", fmt.Errorf("no Slack token: store one with `"+keychainHint+"`, pass --slack-token-file, or set SLACK_BOT_TOKEN", "slack-token")
 	}
 	if !strings.HasPrefix(t, "xoxb-") {
-		return "", "", fmt.Errorf("Slack token from %s is not a bot token (want xoxb-…)", source)
+		return "", "", fmt.Errorf("Slack token from %s is not a bot token (want xoxb-…)", src)
 	}
-	return t, source, nil
+	return t, src, nil
 }
 
 // newSink builds the Slack sink and teaches the engine Slack's error kinds.

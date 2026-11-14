@@ -22,7 +22,10 @@ The bot token (`xoxb-…`) needs the `chat:write` and `im:write` scopes. Set
 go build -o gh-slack-notify ./cmd/gh-slack-notify
 mkdir -p ~/.config/gh-slack-notify
 cp config.example.toml ~/.config/gh-slack-notify/config.toml   # then set slack.dm_user
-export SLACK_BOT_TOKEN=xoxb-...
+
+# Store the bot token in the macOS Keychain. With -w last, `security`
+# prompts for it, so it never lands in shell history.
+security add-generic-password -U -s gh-slack-notify -a slack-token -w
 
 ./gh-slack-notify check                                # config, both tokens, SSO, opens the DM
 ./gh-slack-notify test-slack                           # a test message to your DM (or: test-slack '#channel')
@@ -31,11 +34,25 @@ export SLACK_BOT_TOKEN=xoxb-...
 ./gh-slack-notify run                                  # the daemon; SIGHUP reloads the config
 ```
 
-Locally the GitHub token falls back to `gh auth token`. On the server it uses
-a classic PAT with the `repo` and `notifications` scopes, and both tokens
-arrive as systemd credentials (`github-token`, `slack-token`). `--dry-run`
-writes no state. Without `--backfill`, the first real run starts watching
-from now.
+### Where tokens come from
+
+Each token is looked up in this order, first match wins:
+
+| | GitHub | Slack |
+|---|---|---|
+| 1. flag | `--github-token-file` | `--slack-token-file` |
+| 2. systemd credential (server) | `$CREDENTIALS_DIRECTORY/github-token` | `$CREDENTIALS_DIRECTORY/slack-token` |
+| 3. environment | `$GITHUB_TOKEN` | `$SLACK_BOT_TOKEN` |
+| 4. macOS Keychain | service `gh-slack-notify`, account `github-token` | service `gh-slack-notify`, account `slack-token` |
+| 5. dev fallback | `gh auth token` | none |
+
+On the Mac, use the Keychain. On the server (mini1), both tokens are root-only
+files passed in as systemd credentials, so nothing else on the box can read
+them. The server's GitHub token is a classic PAT with the `repo` and
+`notifications` scopes. `check` prints where each token came from.
+
+`--dry-run` writes no state. Without `--backfill`, the first real run starts
+watching from now.
 
 ## Delivery guarantees
 
