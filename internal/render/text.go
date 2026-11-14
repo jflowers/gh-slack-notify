@@ -18,6 +18,7 @@ var Emoji = map[event.Type]string{
 	event.ChangesRequested: "🛑",
 	event.Approved:         "✅",
 	event.ReadyToMerge:     "🚀",
+	event.ReviewRequested:  "👀",
 }
 
 // Headline is the one-line summary of an event.
@@ -25,7 +26,11 @@ func Headline(e event.Event) string {
 	if e.Type == event.ReadyToMerge {
 		return fmt.Sprintf("%s %s %q %s", Emoji[e.Type], e.Ref(), e.Title, e.Verb())
 	}
+	if e.Type == event.ReviewRequested && e.Actor == "" {
+		return fmt.Sprintf("%s Your review was requested on %s %q%s", Emoji[e.Type], e.Ref(), e.Title, viaTeam(e))
+	}
 	s := fmt.Sprintf("%s @%s %s %s %q", Emoji[e.Type], e.Actor, e.Verb(), e.Ref(), e.Title)
+	s += viaTeam(e)
 	if e.Type == event.Mention && e.ReviewState != "" { // e.g. "approved … (mentions you)"
 		s += " (mentions you)"
 	}
@@ -76,4 +81,12 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// viaTeam is " (via @org/team)" for a team review request.
+func viaTeam(e event.Event) string {
+	if e.Team == "" {
+		return ""
+	}
+	return " (via @" + e.Team + ")"
 }

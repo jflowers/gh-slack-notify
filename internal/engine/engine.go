@@ -37,6 +37,7 @@ type GitHub interface {
 	classify.API
 	Notifications(ctx context.Context, since time.Time, ifModifiedSince string) (github.NotificationsResult, error)
 	MyOpenPRs(ctx context.Context, login string, detail func(github.PR) bool) ([]github.PR, error)
+	ReviewRequests(ctx context.Context, login string, teams bool) ([]github.ReviewRequest, error)
 }
 
 // RouteError is a delivery that failed permanently on one route.
@@ -175,6 +176,7 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 
 	events := e.pollThreads(ctx, tx, &rep, notifSince, floor, lastMod, now)
 	events = append(events, e.pollReady(ctx, tx, &rep, firstRun && opts.Backfill == 0, now)...)
+	events = append(events, e.pollReviewRequests(ctx, tx, &rep, floor, now)...)
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
 	inCycle := map[string]bool{}
@@ -477,6 +479,69 @@ func (e *Engine) pollThreads(ctx context.Context, tx *state.Tx, rep *Report, not
 			if err := tx.Set("notifications_last_modified", res.LastModified); err != nil {
 				rep.Warnings = append(rep.Warnings, err.Error())
 			}
+		}
+	}
+	return out
+}
+
+// pollReviewRequests finds open PRs awaiting the user's review and emits
+// review_requested for each request it hasn't seen. The first time it ever
+// runs it records what's already pending without notifying (unless a
+// backfill window covers the request), so turning the feature on doesn't
+// flood the DM.
+func (e *Engine) pollReviewRequests(ctx context.Context, tx *state.Tx, rep *Report, floor, now time.Time) []event.Event {
+	if !e.Config.MayNotify(event.ReviewRequested) {
+		return nil
+	}
+	inited, err := tx.Get("review_requests_initialized")
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "review requests: "+err.Error())
+		return nil
+	}
+	rrs, err := e.GitHub.ReviewRequests(ctx, e.Config.GitHub.User, e.Config.ReviewReq.IncludeTeams)
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "review requests: "+err.Error())
+		rep.Errors = append(rep.Errors, err)
+		rep.SourceFailed = true
+		return nil
+	}
+	var out []event.Event
+	for _, rr := range rrs {
+		ref := rr.Repo + "#" + strconv.Itoa(rr.Number)
+		known, prevAt, err := tx.ReviewRequest(rr.ID)
+		if err != nil {
+			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
+			continue
+		}
+		at := rr.RequestedAt
+		if at.IsZero() { // no timeline event: date it from when we first saw it
+			at = prevAt
+			if !known {
+				at = now
+			}
+		}
+		var fire bool
+		switch {
+		case !known && inited != "":
+			fire = true
+		case !known: // first run of this feature
+			fire = !floor.IsZero() && !rr.RequestedAt.IsZero() && !rr.RequestedAt.Before(floor)
+		case rr.RequestedAt.After(prevAt): // asked again while still pending
+			fire = true
+		}
+		if fire {
+			out = append(out, classify.ReviewRequestEvent(rr, at))
+		}
+		if err := tx.SetReviewRequest(rr.ID, ref, at, now); err != nil {
+			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
+		}
+	}
+	if err := tx.PruneReviewRequests(now); err != nil {
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	if inited == "" {
+		if err := tx.Set("review_requests_initialized", now.UTC().Format(time.RFC3339)); err != nil {
+			rep.Warnings = append(rep.Warnings, err.Error())
 		}
 	}
 	return out

@@ -208,3 +208,19 @@ func TestDigestOverflow(t *testing.T) {
 		t.Fatalf("overflow note: %s", last)
 	}
 }
+
+func TestReviewRequestMessage(t *testing.T) {
+	e := event.Event{ID: "review_requested:x:1", Type: event.ReviewRequested, Repo: "o/r", Number: 9, Kind: event.PR,
+		Title: "Add X", URL: "https://github.com/o/r/pull/9", Actor: "carol", Team: "o/core"}
+	text, blocks := render.Slack(e)
+	if text != `👀 @carol requested your review on o/r#9 "Add X" (via @o/core)` {
+		t.Errorf("fallback: %q", text)
+	}
+	if b := fmt.Sprint(blocks); !strings.Contains(b, "👀 *carol* requested your review on <https://github.com/o/r/pull/9|o/r#9> · Add X (via @o/core)") {
+		t.Errorf("blocks: %s", b)
+	}
+	e.Actor, e.Team = "", ""
+	if text, _ := render.Slack(e); text != `👀 Your review was requested on o/r#9 "Add X"` {
+		t.Errorf("no requester: %q", text)
+	}
+}

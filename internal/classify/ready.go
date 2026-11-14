@@ -82,3 +82,16 @@ func ReadyEvent(pr github.PR, author string, at time.Time) event.Event {
 		ThreadAuthor: author, Labels: pr.Labels, Draft: pr.Draft, At: at,
 	}
 }
+
+// ReviewRequestEvent is the review_requested event for rr, first seen as
+// requested at at. The ID includes the request time, so a re-request after
+// you've reviewed fires again.
+func ReviewRequestEvent(rr github.ReviewRequest, at time.Time) event.Event {
+	return event.Event{
+		ID:   fmt.Sprintf("review_requested:%s:%d", rr.ID, at.Unix()),
+		Type: event.ReviewRequested, Kind: event.PR,
+		Repo: rr.Repo, Number: rr.Number, Title: rr.Title, URL: rr.URL,
+		ThreadAuthor: rr.Author, Labels: rr.Labels, Draft: rr.Draft,
+		Actor: rr.Requester, Team: rr.Team, At: at,
+	}
+}

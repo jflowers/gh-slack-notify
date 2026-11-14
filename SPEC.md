@@ -18,6 +18,7 @@ Notify me in Slack when:
 | `changes_requested` | a review on my PR is submitted with "Request changes" |
 | `approved` | a review on my PR is submitted with "Approve" |
 | `ready_to_merge` | one of my open PRs moves from not mergeable to mergeable (see §4.3) |
+| `review_requested` | someone requests my review on an open PR, or requests it again after I've reviewed (see §4.4) |
 
 And:
 
@@ -159,6 +160,32 @@ require_checks   = true      # statusCheckRollup must be SUCCESS (no checks coun
 `mergeStateStatus` can be `UNKNOWN` right after a push. Treat that as "no
 change" and look again next cycle.
 
+### 4.4 `review_requested`
+
+Each cycle, one GraphQL search finds open PRs with
+`user-review-requested:<me>` (direct requests), or `review-requested:<me>`
+with `[review_requested] include_teams = true` (also teams I'm in, e.g.
+CODEOWNERS; needs the `read:org` scope to read team names). Each PR's
+latest `ReviewRequestedEvent` gives who asked and when; GraphQL names bots
+without `[bot]`, so it's added to match the REST logins `ignore_authors`
+uses.
+
+It's edge-triggered like `ready_to_merge`, with state in `review_requests`:
+
+- A PR that appears in the search fires once. Its event ID includes the
+  request time, so the same request never fires twice.
+- A PR that leaves the search (I reviewed, the request was withdrawn, or the
+  PR closed) is forgotten, so a later re-request fires again. So does a
+  newer request while it's still pending.
+- The first time the feature runs, requests already pending are recorded
+  quietly (unless `--backfill` covers them), so turning it on doesn't flood
+  the DM.
+- If no default or rule can ever send `review_requested`, the search is
+  skipped.
+
+The actor is whoever made the request, so `authors` and `ignore_authors`
+apply to the requester; `ThreadAuthor` is the PR's author.
+
 ## 5. Configuration and rules
 
 The file is `~/.config/gh-slack-notify/config.toml` and holds no tokens. It's
@@ -175,7 +202,7 @@ dm_user = "U0123456789"          # my Slack member ID (profile → ⋯ → Copy 
 
 # Baseline that applies to every event before rules.
 [defaults]
-events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge"]
+events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested"]
 route = ["dm"]
 ignore_authors = ["*[bot]"]      # glob on GitHub login
 
@@ -316,6 +343,7 @@ SQLite at `~/.local/state/gh-slack-notify/state.db` (the unit's
 | `events` | every handled event id (dedupe), plus the outbox: payload, pending flag, attempts, next try |
 | `deliveries` | event id × route → Slack channel and `ts` (threading in M4), or the permanent error |
 | `pr_ready` | PR node id → last known ready state and head SHA (edge trigger) |
+| `review_requests` | PR node id → open request for my review and when it was made (edge trigger) |
 | `held` | events held by quiet hours (M4) |
 
 Rows older than 30 days are pruned, except open PRs and undelivered events.
@@ -395,7 +423,7 @@ jflowers. Needs systemd 256 or later (user-scoped credentials).
 
 ## 10. Later (not v1)
 
-More event types: `review_requested`, `ci_failed` on my PRs, `merged`,
+More event types: `ci_failed` on my PRs, `merged`,
 `assigned`, `team_mention`. Coalescing (approval followed by ready to merge
 within a minute becomes one message). Slack buttons such as "snooze this PR",
 which would need Slack interactivity and an inbound endpoint (Tailscale

@@ -3,6 +3,8 @@ package github
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // PR is one of the user's open pull requests with its merge readiness.
@@ -173,4 +175,153 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 		}
 	}
 	return nil
+}
+
+// ReviewRequest is an open PR on which login's review is requested.
+type ReviewRequest struct {
+	ID, Repo, Title, URL, Author string
+	Number                       int
+	Draft                        bool
+	Labels                       []string
+	Requester                    string    // who asked (empty if GitHub didn't say)
+	RequestedAt                  time.Time // when; zero if no matching timeline event was found
+	Team                         string    // "org/slug" when the request was for a team
+}
+
+// reviewRequestsQuery takes the Team fragment as %s: reading a team's slug
+// needs the read:org scope, so it's only asked for when teams are wanted.
+const reviewRequestsQuery = `query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 40, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        id number title url isDraft
+        author { login }
+        repository { nameWithOwner }
+        labels(first: 20) { nodes { name } }
+        timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+          nodes {
+            ... on ReviewRequestedEvent {
+              createdAt
+              actor { __typename login }
+              requestedReviewer {
+                __typename
+                ... on User { login }
+                %s
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// ReviewRequests lists open PRs where login's review is requested: directly
+// (user-review-requested), or also through a team (review-requested) when
+// teams is true. For each, it finds the latest request that applies, for
+// who asked and when.
+func (c *Client) ReviewRequests(ctx context.Context, login string, teams bool) ([]ReviewRequest, error) {
+	qual := "user-review-requested"
+	if teams {
+		qual = "review-requested"
+	}
+	type node struct {
+		ID      string `json:"id"`
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		URL     string `json:"url"`
+		IsDraft bool   `json:"isDraft"`
+		Author  *struct {
+			Login string `json:"login"`
+		} `json:"author"`
+		Repository struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"repository"`
+		Labels struct {
+			Nodes []struct {
+				Name string `json:"name"`
+			} `json:"nodes"`
+		} `json:"labels"`
+		Timeline struct {
+			Nodes []struct {
+				CreatedAt time.Time `json:"createdAt"`
+				Actor     *struct {
+					Typename string `json:"__typename"`
+					Login    string `json:"login"`
+				} `json:"actor"`
+				Reviewer *struct {
+					Typename     string `json:"__typename"`
+					Login        string `json:"login"`
+					Slug         string `json:"slug"`
+					Organization struct {
+						Login string `json:"login"`
+					} `json:"organization"`
+				} `json:"requestedReviewer"`
+			} `json:"nodes"`
+		} `json:"timelineItems"`
+	}
+	var out []ReviewRequest
+	vars := map[string]any{"q": fmt.Sprintf("is:pr is:open archived:false %s:%s", qual, login)}
+	for page := 0; page < 10; page++ {
+		var data struct {
+			Search struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []node `json:"nodes"`
+			} `json:"search"`
+		}
+		teamFragment := ""
+		if teams {
+			teamFragment = "... on Team { slug organization { login } }"
+		}
+		if err := c.GraphQL(ctx, fmt.Sprintf(reviewRequestsQuery, teamFragment), vars, &data); err != nil {
+			return out, err
+		}
+		for _, n := range data.Search.Nodes {
+			if n.ID == "" {
+				continue
+			}
+			rr := ReviewRequest{ID: n.ID, Repo: n.Repository.NameWithOwner, Number: n.Number, Title: n.Title, URL: n.URL, Draft: n.IsDraft}
+			if n.Author != nil {
+				rr.Author = n.Author.Login
+			}
+			for _, l := range n.Labels.Nodes {
+				rr.Labels = append(rr.Labels, l.Name)
+			}
+			// The latest request event naming me, or with teams any team
+			// request: the search guarantees one of them includes me, but
+			// the timeline doesn't say which, so the latest one is shown.
+			for _, t := range n.Timeline.Nodes {
+				if t.Reviewer == nil {
+					continue
+				}
+				me := t.Reviewer.Typename == "User" && strings.EqualFold(t.Reviewer.Login, login)
+				team := teams && t.Reviewer.Typename == "Team"
+				if !me && !team || t.CreatedAt.Before(rr.RequestedAt) {
+					continue
+				}
+				rr.RequestedAt, rr.Team, rr.Requester = t.CreatedAt, "", ""
+				if team {
+					rr.Team = t.Reviewer.Organization.Login + "/" + t.Reviewer.Slug
+				}
+				if t.Actor != nil {
+					rr.Requester = t.Actor.Login
+					// GraphQL names bots without the "[bot]" the REST API
+					// uses; add it so ignore_authors = ["*[bot]"] matches.
+					if t.Actor.Typename == "Bot" && !strings.HasSuffix(rr.Requester, "[bot]") {
+						rr.Requester += "[bot]"
+					}
+				}
+			}
+			out = append(out, rr)
+		}
+		if !data.Search.PageInfo.HasNextPage {
+			break
+		}
+		vars["after"] = data.Search.PageInfo.EndCursor
+	}
+	return out, nil
 }

@@ -16,10 +16,13 @@ const (
 	ChangesRequested Type = "changes_requested"
 	Approved         Type = "approved"
 	ReadyToMerge     Type = "ready_to_merge"
+	ReviewRequested  Type = "review_requested"
 )
 
-// AllTypes lists every event type in priority order (highest first).
-var AllTypes = []Type{Mention, ChangesRequested, Approved, Comment, ReadyToMerge}
+// AllTypes lists every event type in priority order (highest first). The
+// order only matters among the types one comment or review can produce;
+// ready_to_merge and review_requested come from their own sources.
+var AllTypes = []Type{Mention, ChangesRequested, Approved, Comment, ReadyToMerge, ReviewRequested}
 
 // Valid reports whether t is a known event type.
 func Valid(t Type) bool {
@@ -59,6 +62,7 @@ type Event struct {
 	Body        string // comment/review text, raw markdown
 	ReviewState string // APPROVED, CHANGES_REQUESTED, COMMENTED for review-sourced events
 	InlineCount int    // inline comments attached to a review
+	Team        string // review_requested via a team: "org/slug"
 	At          time.Time
 }
 
@@ -78,6 +82,8 @@ func (e Event) Verb() string {
 	switch {
 	case e.Type == ReadyToMerge:
 		return "is ready to merge"
+	case e.Type == ReviewRequested:
+		return "requested your review on"
 	case e.ReviewState == "APPROVED":
 		return "approved"
 	case e.ReviewState == "CHANGES_REQUESTED":

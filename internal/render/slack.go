@@ -21,13 +21,17 @@ const ExcerptLen = 300
 func Slack(e event.Event) (text string, blocks []any) {
 	link := fmt.Sprintf("<%s|%s>", escURL(e.URL), esc(e.Ref()))
 	var head string
-	if e.Type == event.ReadyToMerge {
+	switch {
+	case e.Type == event.ReadyToMerge:
 		head = fmt.Sprintf("%s %s %s · %s", Emoji[e.Type], link, e.Verb(), esc(e.Title))
-	} else {
+	case e.Type == event.ReviewRequested && e.Actor == "":
+		head = fmt.Sprintf("%s Your review was requested on %s · %s%s", Emoji[e.Type], link, esc(e.Title), esc(viaTeam(e)))
+	default:
 		head = fmt.Sprintf("%s *%s* %s %s · %s", Emoji[e.Type], esc(e.Actor), e.Verb(), link, esc(e.Title))
 		if e.Type == event.Mention && e.ReviewState != "" {
 			head += " _(mentions you)_"
 		}
+		head += esc(viaTeam(e))
 	}
 	section := head
 	if ex := Excerpt(e.Body, ExcerptLen); ex != "" {
@@ -104,9 +108,12 @@ func SlackDigest(evs []event.Event) (text string, blocks []any) {
 		}
 		shown++
 		var line string
-		if e.Type == event.ReadyToMerge {
+		switch {
+		case e.Type == event.ReadyToMerge:
 			line = fmt.Sprintf("%s <%s|%s>", Emoji[e.Type], escURL(e.URL), e.Verb())
-		} else {
+		case e.Actor == "":
+			line = fmt.Sprintf("%s <%s|review requested>", Emoji[e.Type], escURL(e.URL))
+		default:
 			line = fmt.Sprintf("%s <%s|%s %s>", Emoji[e.Type], escURL(e.URL), esc(e.Actor), shortVerb(e))
 		}
 		g.lines = append(g.lines, line)

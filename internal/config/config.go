@@ -22,7 +22,16 @@ type Config struct {
 	Defaults     Defaults     `toml:"defaults"`
 	ReadyToMerge ReadyToMerge `toml:"ready_to_merge"`
 	Health       Health       `toml:"health"`
+	ReviewReq    ReviewReq    `toml:"review_requested"`
 	Rules        []Rule       `toml:"rule"`
+}
+
+// ReviewReq tunes review_requested events.
+type ReviewReq struct {
+	// IncludeTeams also fires when a team you're in is requested (e.g. by
+	// CODEOWNERS), not just you. Off by default: usually noisy. Needs the
+	// read:org scope on the GitHub token, to read team names.
+	IncludeTeams bool `toml:"include_teams"`
 }
 
 // Health is how the daemon reports on itself.
@@ -261,6 +270,31 @@ func (c *Config) ChannelRoutes() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// MayNotify reports whether any event of type t could be sent: it's in
+// defaults.events, or some rule that can match it sets notify = true. The
+// engine skips fetching sources whose events can never be sent.
+func (c *Config) MayNotify(t event.Type) bool {
+	for _, d := range c.Defaults.Events {
+		if d == t {
+			return true
+		}
+	}
+	for _, r := range c.Rules {
+		if r.Then.Notify == nil || !*r.Then.Notify {
+			continue
+		}
+		if len(r.Match.Events) == 0 {
+			return true
+		}
+		for _, m := range r.Match.Events {
+			if m == t {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // UsesDM reports whether any default or rule routes to the DM.
