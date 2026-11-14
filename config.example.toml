@@ -15,6 +15,12 @@ events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge
 route = ["dm"]
 ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitive
 
+[health]
+# Pinged after every healthy cycle. Make a healthchecks.io check (period 2m,
+# grace 5m) and connect its Slack integration, so you hear when this stops.
+# heartbeat_url = "https://hc-ping.com/your-uuid"
+# alerts = true               # DM me about problems I must fix (bad token, SSO, unusable channel)
+
 [ready_to_merge]
 require_approval = true       # reviewDecision must be APPROVED
 require_checks = true         # check rollup must be SUCCESS (no checks counts as success)

@@ -61,6 +61,12 @@ func IsSSO(err error) bool {
 	return errors.As(err, &ae) && ae.SSOURL != ""
 }
 
+// IsUnauthorized reports whether GitHub rejected the token outright (401).
+func IsUnauthorized(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
+}
+
 // IsNotFound reports whether err is a 404.
 func IsNotFound(err error) bool {
 	var ae *APIError

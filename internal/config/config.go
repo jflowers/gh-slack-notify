@@ -21,8 +21,22 @@ type Config struct {
 	Slack        Slack        `toml:"slack"`
 	Defaults     Defaults     `toml:"defaults"`
 	ReadyToMerge ReadyToMerge `toml:"ready_to_merge"`
+	Health       Health       `toml:"health"`
 	Rules        []Rule       `toml:"rule"`
 }
+
+// Health is how the daemon reports on itself.
+type Health struct {
+	// HeartbeatURL is pinged (GET) after every fully healthy cycle; a
+	// dead-man's switch such as a healthchecks.io check URL.
+	HeartbeatURL string `toml:"heartbeat_url"`
+	// Alerts DMs slack.dm_user about problems a human must fix (bad token,
+	// SSO, a channel the bot can't post to), at most once per kind per hour.
+	Alerts *bool `toml:"alerts"`
+}
+
+// AlertsOn reports whether error DMs are enabled (default true).
+func (c *Config) AlertsOn() bool { return c.Health.Alerts == nil || *c.Health.Alerts }
 
 type GitHub struct {
 	User         string   `toml:"user"`
@@ -170,6 +184,9 @@ func (c *Config) validate() error {
 	if c.GitHub.PollInterval.Duration < 10*time.Second {
 		add("github.poll_interval must be at least 10s")
 	}
+	if u := c.Health.HeartbeatURL; u != "" && !strings.HasPrefix(u, "https://") {
+		add("health.heartbeat_url must be an https:// URL")
+	}
 	if c.Slack.DMUser != "" && !slackUser.MatchString(c.Slack.DMUser) {
 		add("slack.dm_user %q is not a Slack member ID (like U0123456789)", c.Slack.DMUser)
 	}
@@ -205,7 +222,6 @@ func (c *Config) validate() error {
 	return errors.Join(errs...)
 }
 
-// UsesDM reports whether any default or rule routes to the DM.
 // ChannelRoutes lists every non-DM route the config can send to, sorted.
 func (c *Config) ChannelRoutes() []string {
 	set := map[string]bool{}
@@ -230,6 +246,7 @@ func (c *Config) ChannelRoutes() []string {
 	return out
 }
 
+// UsesDM reports whether any default or rule routes to the DM.
 func (c *Config) UsesDM() bool {
 	has := func(rs []string) bool {
 		for _, r := range rs {

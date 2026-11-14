@@ -1,6 +1,6 @@
 # gh-slack-notify — spec
 
-Status: M1 (engine) and M2 (delivery) implemented, 2026-11-13. Owner: jflowers.
+Status: M1 (engine), M2 (delivery) and M3 (mini1 deploy) implemented, 2026-11-14. Owner: jflowers.
 
 A small always-on daemon that watches GitHub on my behalf and sends Slack
 messages for the handful of events I actually care about, with rules that
@@ -313,52 +313,61 @@ undelivered after 24 h are dropped with a warning. A permanent failure
 
 ### 8.1 Service
 
-A systemd **system** unit, so no user session or linger is needed:
+A systemd **system** unit ([deploy/gh-slack-notify.service](deploy/gh-slack-notify.service)),
+so no user session or linger is needed. Its key settings:
 
 ```ini
-[Service]
 ExecStart=/usr/local/bin/gh-slack-notify run --config /etc/gh-slack-notify/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
 DynamicUser=yes
 StateDirectory=gh-slack-notify
 LoadCredential=github-token:/etc/gh-slack-notify/credentials/github-token
 LoadCredential=slack-token:/etc/gh-slack-notify/credentials/slack-token
 Restart=always
-RestartSec=10
-ProtectSystem=strict
-ProtectHome=yes
-NoNewPrivileges=yes
-PrivateTmp=yes
-MemoryMax=128M
-Nice=-5
-After=network-online.target
-Wants=network-online.target
 ```
+
+It also turns on most of systemd's sandboxing (`ProtectSystem=strict`, no
+capabilities, `@system-service` syscalls only, IPv4/IPv6/Unix sockets only,
+`MemoryMax=128M`). `~@resources` is left out because the Go runtime calls
+`setrlimit` at start.
 
 The tokens sit in root-only files (0600). systemd hands them to the service
 in `$CREDENTIALS_DIRECTORY`, so neither jflowers nor anything running as
 jflowers on mini1 can read them. With `DynamicUser` the service gets a
-throwaway user, so no account has to be created.
+throwaway user, so no account has to be created. The config is 0644: it
+holds no secrets except the heartbeat URL, which only lets someone ping it.
 
 ### 8.2 Deploy
 
-From the Mac: `make deploy HOST=mini1`. It cross-builds
-`GOOS=linux GOARCH=amd64`, copies the binary and unit with scp, installs them
-with sudo, and restarts the service. `make push-config HOST=mini1` copies the
-config and sends SIGHUP. An Ansible role in the dotfiles can take over later
-if this becomes part of the OS layer.
+From the Mac, with the [Makefile](Makefile) (`HOST` defaults to `mini1`):
+
+| Target | Does |
+|---|---|
+| `make deploy` | cross-builds `linux/amd64`, copies the binary and unit, verifies the unit with `systemd-analyze`, installs, and restarts (only once config and tokens exist) |
+| `make push-config` | validates `~/.config/gh-slack-notify/config.toml` locally, installs it, and reloads (SIGHUP) |
+| `make push-secrets` | copies both tokens from the Mac's Keychain into the root-only credential files, through a 0600 file in `/dev/shm`, never on a command line |
+| `make status`, `make logs` | `systemctl status`, `journalctl -f` |
+
+Each target that installs something asks for jflowers' sudo password on
+mini1 once. An Ansible role in the dotfiles can take over later if this
+becomes part of the OS layer.
 
 ### 8.3 Health
 
-- **Dead-man's switch:** after each successful cycle, GET `heartbeat_url`
-  (healthchecks.io: 2 min period, 5 min grace). healthchecks.io's own Slack
-  integration posts if the pings stop, which covers mini1 being off, the
-  network being down, or the process being wedged.
-- **Self-reported errors:** auth failures, SSO errors, repeated 5xx and
-  config errors go to my DM, at most one per error type per hour.
+- **Dead-man's switch:** after each fully healthy cycle (GitHub read and
+  Slack delivery both fine), GET `health.heartbeat_url` (healthchecks.io: 2
+  min period, 5 min grace). healthchecks.io's own Slack integration posts if
+  the pings stop, which covers mini1 being off, the network being down, the
+  process being wedged, or Slack delivery failing.
+- **Self-reported errors** go to my DM, at most one per kind per hour
+  (`health.alerts = false` turns them off): GitHub rejecting the token (401),
+  SAML SSO blocking an org, GitHub failing 5 cycles in a row, the state
+  database failing 3 in a row, a route Slack won't post to (with a hint, like
+  "invite the bot"), and a config reload that failed.
 - **Logs:** journald, structured (`slog` JSON). Example:
   `journalctl -u gh-slack-notify -f`.
-- **Backoff:** on GitHub/Slack errors, exponential backoff up to 10 min, and
-  follow `Retry-After` and secondary rate limits.
+- **Backoff:** on GitHub errors, exponential backoff up to 10 min, and
+  follow `X-Poll-Interval`; Slack delivery backs off per event (§7).
 
 ## 9. CLI
 
