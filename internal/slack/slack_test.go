@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jflowers/gh-slack-notify/internal/engine"
 	"github.com/jflowers/gh-slack-notify/internal/event"
+	"github.com/jflowers/gh-slack-notify/internal/render"
 )
 
 // fakeSlack answers Web API calls and records what was posted.
@@ -71,7 +73,7 @@ var ev = event.Event{
 func TestDeliverDM(t *testing.T) {
 	f, s := setup(t)
 	for range 2 {
-		ch, ts, err := s.Deliver(context.Background(), ev, "dm")
+		ch, ts, err := s.Deliver(context.Background(), ev, "dm", engine.Thread{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +106,7 @@ func TestDeliverDM(t *testing.T) {
 
 func TestDeliverChannelAndErrors(t *testing.T) {
 	f, s := setup(t)
-	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team"); err != nil {
+	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{}); err != nil {
 		t.Fatal(err)
 	}
 	if f.posts[0]["channel"] != "#gh-team" || f.opens != 0 {
@@ -112,25 +114,25 @@ func TestDeliverChannelAndErrors(t *testing.T) {
 	}
 
 	f.reply["chat.postMessage"] = `{"ok":false,"error":"not_in_channel"}`
-	_, _, err := s.Deliver(context.Background(), ev, "#gh-team")
+	_, _, err := s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{})
 	if !IsPermanent(err) || IsAuth(err) || !strings.Contains(Describe(err), "invite the bot") {
 		t.Errorf("not_in_channel: %v", err)
 	}
 
 	f.reply["chat.postMessage"] = `{"ok":false,"error":"invalid_auth"}`
-	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team"); !IsAuth(err) || IsPermanent(err) {
+	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{}); !IsAuth(err) || IsPermanent(err) {
 		t.Errorf("invalid_auth: %v", err)
 	}
 
 	f.code = http.StatusTooManyRequests
-	_, _, err = s.Deliver(context.Background(), ev, "#gh-team")
+	_, _, err = s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{})
 	if RetryAfter(err) != 7*time.Second || IsPermanent(err) {
 		t.Errorf("429: %v (retry after %v)", err, RetryAfter(err))
 	}
 
 	s.DMUser = ""
 	f.code = 0
-	if _, _, err := s.Deliver(context.Background(), ev, "dm"); !IsPermanent(err) {
+	if _, _, err := s.Deliver(context.Background(), ev, "dm", engine.Thread{}); !IsPermanent(err) {
 		t.Errorf("dm with no dm_user should be permanent: %v", err)
 	}
 }
@@ -144,5 +146,65 @@ func TestAuthTest(t *testing.T) {
 	s.Client.Token = "wrong"
 	if _, err := s.Client.AuthTest(context.Background()); !IsAuth(err) {
 		t.Fatalf("want auth error, got %v", err)
+	}
+}
+
+func TestDeliverInThread(t *testing.T) {
+	f, s := setup(t)
+	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{Channel: "C42", TS: "1.5"}); err != nil {
+		t.Fatal(err)
+	}
+	p := f.posts[0]
+	if p["channel"] != "C42" || p["thread_ts"] != "1.5" {
+		t.Fatalf("a reply must go to the root's channel and thread: %v", p)
+	}
+	if _, _, err := s.Deliver(context.Background(), ev, "#gh-team", engine.Thread{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.posts[1]["thread_ts"]; ok {
+		t.Fatalf("no thread means a top-level post: %v", f.posts[1])
+	}
+}
+
+func TestDeliverDigest(t *testing.T) {
+	f, s := setup(t)
+	a := ev
+	b := ev
+	b.ID, b.Type, b.Actor, b.ReviewState, b.URL = "review:2", event.Approved, "dave", "APPROVED", "https://github.com/o/r/pull/7#pullrequestreview-2"
+	c := event.Event{ID: "ready:x", Type: event.ReadyToMerge, Repo: "o/r", Number: 9, Kind: event.PR, Title: "Other <PR>", URL: "https://github.com/o/r/pull/9"}
+	if _, _, err := s.DeliverDigest(context.Background(), "dm", []event.Event{a, b, c}); err != nil {
+		t.Fatal(err)
+	}
+	p := f.posts[0]
+	if p["text"] != "🌙 While you were away: 3 GitHub events on 2 items" {
+		t.Errorf("fallback: %q", p["text"])
+	}
+	blocks := fmt.Sprint(p["blocks"])
+	for _, want := range []string{
+		"*<https://github.com/o/r/pull/7|o/r#7>* Fix &lt;thing&gt; &amp; stuff", // the item, not the comment anchor
+		"💬 <https://github.com/o/r/pull/7#issuecomment-1|alice commented> · ✅ <https://github.com/o/r/pull/7#pullrequestreview-2|dave approved>",
+		"*<https://github.com/o/r/pull/9|o/r#9>* Other &lt;PR&gt;",
+		"🚀 <https://github.com/o/r/pull/9|is ready to merge>",
+	} {
+		if !strings.Contains(blocks, want) {
+			t.Errorf("digest missing %q\n%s", want, blocks)
+		}
+	}
+}
+
+func TestDigestOverflow(t *testing.T) {
+	var evs []event.Event
+	for i := range 60 {
+		e := ev
+		e.ID, e.Number = fmt.Sprint("c", i), i
+		evs = append(evs, e)
+	}
+	_, blocks := render.SlackDigest(evs)
+	if len(blocks) > 50 {
+		t.Fatalf("%d blocks; Slack allows 50", len(blocks))
+	}
+	last := fmt.Sprint(blocks[len(blocks)-1])
+	if !strings.Contains(last, "…and 20 more events not shown") {
+		t.Fatalf("overflow note: %s", last)
 	}
 }

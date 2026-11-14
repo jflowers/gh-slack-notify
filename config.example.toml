@@ -8,12 +8,24 @@ user = "jflowers"
 [slack]
 # Your Slack member ID: profile → ⋯ → Copy member ID.
 # dm_user = "U0123456789"
+# Reply under the first message about an issue/PR instead of posting anew.
+# Note: Slack only notifies you of thread replies in threads you follow.
+# thread_by_item = true
 
 # Baseline for every event, before rules.
 [defaults]
 events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge"]
 route = ["dm"]
 ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitive
+
+# Hold notifications overnight and send one summary when the window ends
+# ("digest"), or throw them away ("drop"). Rules can override it; an empty
+# table turns it off (see the mentions rule below).
+# [defaults.quiet_hours]
+# start = "22:00"
+# end = "07:00"
+# tz = "America/New_York"
+# mode = "digest"
 
 [health]
 # Pinged after every healthy cycle. Make a healthchecks.io check (period 2m,
@@ -27,6 +39,13 @@ require_checks = true         # check rollup must be SUCCESS (no checks counts a
 
 # Rules run top to bottom. Every matching rule applies, and for each field the
 # LAST matching rule wins, so put broad rules first and narrow ones after.
+
+# [[rule]]
+# name = "mentions get through quiet hours"
+# [rule.match]
+# events = ["mention"]
+# [rule.then]
+# quiet_hours = {}
 
 [[rule]]
 name = "complytime goes to its channel"

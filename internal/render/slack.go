@@ -70,3 +70,92 @@ func esc(s string) string {
 func escURL(s string) string {
 	return strings.NewReplacer("|", "%7C", ">", "%3E", "<", "%3C").Replace(s)
 }
+
+// DigestMax is how many events a digest lists before "…and N more".
+const DigestMax = 40
+
+// SlackDigest summarizes events held by quiet hours, one line each, oldest
+// first, grouped under their issue or PR:
+//
+//	🌙 While you were away: 7 GitHub events on 3 items
+//	*<url|o/r#12>* Fix the thing
+//	  ✅ alice approved · 💬 bob commented
+func SlackDigest(evs []event.Event) (text string, blocks []any) {
+	type group struct {
+		ref, url, title string
+		lines           []string
+	}
+	var groups []*group
+	byRef := map[string]*group{}
+	shown := 0
+	for _, e := range evs {
+		g := byRef[e.Ref()]
+		if g == nil {
+			url := e.URL
+			if i := strings.IndexByte(url, '#'); i >= 0 {
+				url = url[:i] // the item, not one comment on it
+			}
+			g = &group{ref: e.Ref(), url: url, title: e.Title}
+			byRef[e.Ref()] = g
+			groups = append(groups, g)
+		}
+		if shown >= DigestMax {
+			continue
+		}
+		shown++
+		var line string
+		if e.Type == event.ReadyToMerge {
+			line = fmt.Sprintf("%s <%s|%s>", Emoji[e.Type], escURL(e.URL), e.Verb())
+		} else {
+			line = fmt.Sprintf("%s <%s|%s %s>", Emoji[e.Type], escURL(e.URL), esc(e.Actor), shortVerb(e))
+		}
+		g.lines = append(g.lines, line)
+	}
+	text = fmt.Sprintf("🌙 While you were away: %d GitHub event%s on %d item%s", len(evs), plural(len(evs)), len(groups), plural(len(groups)))
+	blocks = append(blocks, map[string]any{
+		"type": "section",
+		"text": map[string]any{"type": "mrkdwn", "text": "*" + esc(text) + "*"},
+	})
+	// One section per item keeps each well under Slack's 3000-character
+	// limit; Slack allows 50 blocks, so cap the items too.
+	const maxItems = 45
+	listed := 0
+	for i, g := range groups {
+		if i == maxItems {
+			break
+		}
+		if len(g.lines) == 0 {
+			continue
+		}
+		listed += len(g.lines)
+		body := fmt.Sprintf("*<%s|%s>* %s\n%s", escURL(g.url), esc(g.ref), esc(g.title), strings.Join(g.lines, " · "))
+		blocks = append(blocks, map[string]any{
+			"type": "section",
+			"text": map[string]any{"type": "mrkdwn", "text": truncate(body, 2900)},
+		})
+	}
+	if more := len(evs) - listed; more > 0 {
+		blocks = append(blocks, map[string]any{
+			"type":     "context",
+			"elements": []any{map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("…and %d more event%s not shown", more, plural(more))}},
+		})
+	}
+	return text, blocks
+}
+
+// shortVerb is the verb without "on", for digest lines: "alice approved".
+func shortVerb(e event.Event) string {
+	v := strings.TrimSuffix(e.Verb(), " on")
+	if v == "mentioned you" || e.Type != event.Mention || e.ReviewState == "" {
+		return v
+	}
+	return v + " (mentions you)"
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}

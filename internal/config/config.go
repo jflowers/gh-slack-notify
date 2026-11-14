@@ -46,6 +46,9 @@ type GitHub struct {
 
 type Slack struct {
 	DMUser string `toml:"dm_user"`
+	// ThreadByItem posts every later event for the same issue/PR as a reply
+	// under the first message about it, per destination.
+	ThreadByItem bool `toml:"thread_by_item"`
 }
 
 type Defaults struct {
@@ -53,6 +56,7 @@ type Defaults struct {
 	Route         []string     `toml:"route"`
 	IgnoreAuthors []string     `toml:"ignore_authors"`
 	IgnoreSelf    *bool        `toml:"ignore_self"`
+	QuietHours    *QuietHours  `toml:"quiet_hours"`
 }
 
 type ReadyToMerge struct {
@@ -83,6 +87,9 @@ type Then struct {
 	Notify        *bool     `toml:"notify"`
 	Route         *[]string `toml:"route"`
 	IgnoreAuthors *[]string `toml:"ignore_authors"`
+	// QuietHours replaces the active quiet hours; an empty table
+	// (quiet_hours = {}) turns them off for matching events.
+	QuietHours *QuietHours `toml:"quiet_hours"`
 }
 
 // Duration is a time.Duration that decodes from a TOML string like "60s".
@@ -204,6 +211,11 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	if q := c.Defaults.QuietHours; q != nil {
+		if err := q.validate(); err != nil {
+			add("defaults.quiet_hours: %v", err)
+		}
+	}
 	checkEvents("defaults.events", c.Defaults.Events)
 	checkRoute("defaults.route", c.Defaults.Route)
 	for i, r := range c.Rules {
@@ -215,7 +227,12 @@ func (c *Config) validate() error {
 		if r.Then.Route != nil {
 			checkRoute(where+": then.route", *r.Then.Route)
 		}
-		if r.Then.Notify == nil && r.Then.Route == nil && r.Then.IgnoreAuthors == nil {
+		if r.Then.QuietHours != nil {
+			if err := r.Then.QuietHours.validate(); err != nil {
+				add("%s: then.quiet_hours: %v", where, err)
+			}
+		}
+		if r.Then.Notify == nil && r.Then.Route == nil && r.Then.IgnoreAuthors == nil && r.Then.QuietHours == nil {
 			add("%s: [rule.then] sets nothing", where)
 		}
 	}

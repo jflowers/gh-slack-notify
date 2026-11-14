@@ -154,20 +154,37 @@ func (t *Tx) Seen(id string) (bool, error) {
 	return err == nil, err
 }
 
-// Record marks an event handled. A non-empty payload queues it in the
-// outbox for delivery to route (comma-separated); see Pending.
-func (t *Tx) Record(id, typ, ref string, notified bool, route string, at time.Time, payload []byte) error {
-	n, pending := 0, 0
-	if notified {
-		n = 1
+// Rec is one handled event.
+type Rec struct {
+	ID, Type, Ref string
+	Notified      bool
+	Route         string // comma-separated
+	At            time.Time
+	// Payload, when set, queues the event in the outbox for Route; see Pending.
+	Payload []byte
+	// HoldUntil delays delivery (quiet hours); zero means send now.
+	HoldUntil time.Time
+	// Digest sends it in a summary with the other held events.
+	Digest bool
+}
+
+// Record marks an event handled.
+func (t *Tx) Record(r Rec) error {
+	next := r.At
+	if r.HoldUntil.After(next) {
+		next = r.HoldUntil
 	}
-	if len(payload) > 0 {
-		pending = 1
-	}
-	_, err := t.tx.Exec(`INSERT OR IGNORE INTO events(id, type, ref, notified, route, at, payload, pending, next_try)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, typ, ref, n, route, fmtTime(at), string(payload), pending, fmtTime(at))
+	_, err := t.tx.Exec(`INSERT OR IGNORE INTO events(id, type, ref, notified, route, at, payload, pending, next_try, digest)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.Type, r.Ref, b2i(r.Notified), r.Route, fmtTime(r.At), string(r.Payload), b2i(len(r.Payload) > 0), fmtTime(next), b2i(r.Digest))
 	return err
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // PRReady is the last known readiness of one PR.

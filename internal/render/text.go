@@ -53,9 +53,15 @@ func Outcome(e event.Event, d rules.Decision) string {
 	if ex := Excerpt(e.Body, 300); ex != "" {
 		fmt.Fprintf(&b, "    > %s\n", ex)
 	}
-	if d.Notify {
+	switch {
+	case d.Notify && !d.HeldUntil.IsZero():
+		fmt.Fprintf(&b, "    → held for the digest at %s, to %s", d.HeldUntil.Local().Format("Mon 15:04"), strings.Join(d.Route, ", "))
+	case d.Notify:
 		fmt.Fprintf(&b, "    → send to %s", strings.Join(d.Route, ", "))
-	} else {
+		if !d.Quiet.Off() {
+			fmt.Fprintf(&b, " (quiet hours %s)", d.Quiet)
+		}
+	default:
 		fmt.Fprintf(&b, "    ✗ muted: %s", d.Reason)
 	}
 	if len(d.Matched) > 0 {

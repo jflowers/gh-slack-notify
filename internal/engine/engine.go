@@ -45,9 +45,15 @@ type RouteError struct {
 	Err   error
 }
 
-// Sink delivers a notification to one route and says where it landed.
+// Thread is a message to reply under; zero means post a new message.
+type Thread struct{ Channel, TS string }
+
+// Sink delivers notifications and says where each landed.
 type Sink interface {
-	Deliver(ctx context.Context, e event.Event, route string) (channel, ts string, err error)
+	// Deliver posts one event to route, as a reply under thread if set.
+	Deliver(ctx context.Context, e event.Event, route string, thread Thread) (channel, ts string, err error)
+	// DeliverDigest posts one summary of events held by quiet hours.
+	DeliverDigest(ctx context.Context, route string, evs []event.Event) (channel, ts string, err error)
 }
 
 // DeliveryErrors lets the engine tell the sink's failure modes apart. main
@@ -99,8 +105,9 @@ type Report struct {
 	Errors       []error       // GitHub errors behind the warnings, for alerting
 	Dropped      []RouteError  // routes that failed for good this cycle
 
-	Delivered int   // messages posted this cycle (including retries)
-	Backlog   int   // events still waiting in the outbox
+	Delivered int   // messages posted this cycle (including retries and digests)
+	Backlog   int   // events still waiting in the outbox (including held ones)
+	Held      int   // of those, held by quiet hours for a digest
 	SlackErr  error // why delivery stopped early, if it did
 }
 
@@ -184,15 +191,25 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 			continue
 		}
 		d := rules.Evaluate(e.Config, ev)
+		rec := state.Rec{ID: ev.ID, Type: string(ev.Type), Ref: ev.Ref(), Route: strings.Join(d.Route, ","), At: now}
+		if d.Notify {
+			if quiet, end := d.Quiet.Window(now); quiet {
+				if d.Quiet.Mode == config.QuietDrop {
+					d.Notify, d.Reason = false, "quiet hours ("+d.Quiet.String()+")"
+				} else {
+					d.HeldUntil, rec.HoldUntil, rec.Digest = end, end, true
+				}
+			}
+		}
 		// Notifying events go into the outbox in this transaction, together
 		// with the watermarks that found them, and are sent after it commits.
-		var payload []byte
 		if d.Notify {
-			if payload, err = json.Marshal(ev); err != nil {
+			rec.Notified = true
+			if rec.Payload, err = json.Marshal(ev); err != nil {
 				return rep, err
 			}
 		}
-		if err := tx.Record(ev.ID, string(ev.Type), ev.Ref(), d.Notify, strings.Join(d.Route, ","), now, payload); err != nil {
+		if err := tx.Record(rec); err != nil {
 			return rep, err
 		}
 		rep.Outcomes = append(rep.Outcomes, Outcome{Event: ev, Decision: d})
@@ -216,14 +233,23 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 // outage loses nothing: failed events wait with backoff, for up to
 // MaxDeliveryAge. Transient trouble stops the flush (Slack is likely down,
 // and stopping keeps messages in order); a permanent error only drops the
-// route it happened on.
+// route it happened on. Events held by quiet hours go out first, as one
+// digest per route.
 func (e *Engine) Flush(ctx context.Context, rep *Report) error {
 	now := e.Now()
 	due, err := e.DB.Pending(ctx, now)
 	if err != nil {
 		return err
 	}
-	is := func(f func(error) bool, err error) bool { return f != nil && f(err) }
+	type item struct {
+		q    state.Queued
+		ev   event.Event
+		left int    // routes not yet settled
+		perm string // last permanent error, recorded when it's done
+	}
+	var items []*item
+	digests := map[string][]*item{}
+	var digestRoutes []string
 	for _, q := range due {
 		var ev event.Event
 		if err := json.Unmarshal(q.Payload, &ev); err != nil {
@@ -233,57 +259,114 @@ func (e *Engine) Flush(ctx context.Context, rep *Report) error {
 			}
 			continue
 		}
-		var lastPerm string
-		for _, route := range q.Routes {
-			ch, ts, err := e.Sink.Deliver(ctx, ev, route)
-			switch {
-			case err == nil:
-				rep.Delivered++
-				e.log().Info("sent", "event", ev.ID, "type", ev.Type, "ref", ev.Ref(), "route", route)
-				if err := e.DB.Delivered(ctx, q.ID, route, ch, ts, "", now); err != nil {
-					return err
-				}
-				continue
-			case is(e.Errors.Permanent, err):
-				lastPerm = err.Error()
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s → %s: %v (dropped)", ev.ID, route, err))
-				rep.Dropped = append(rep.Dropped, RouteError{Route: route, Err: err})
-				if err := e.DB.Delivered(ctx, q.ID, route, "", "", err.Error(), now); err != nil {
-					return err
-				}
-				continue
-			}
-			// Transient (including a bad token, which a human can fix):
-			// keep the event and try again later.
-			rep.SlackErr = err
-			if now.Sub(q.At) > MaxDeliveryAge {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s: gave up after %s: %v", ev.ID, MaxDeliveryAge, err))
-				return e.finish(ctx, rep, q.ID, "gave up: "+err.Error())
-			}
-			wait := backoff(q.Attempts)
-			if ra := retryAfter(e.Errors.RetryAfter, err); ra > wait {
-				wait = ra
-			}
-			if err := e.DB.Retry(ctx, q.ID, err.Error(), now.Add(wait)); err != nil {
+		if len(q.Routes) == 0 { // every route was settled before a crash
+			if err := e.DB.Done(ctx, q.ID, ""); err != nil {
 				return err
 			}
-			return e.finish(ctx, rep, "", "")
+			continue
 		}
-		if err := e.DB.Done(ctx, q.ID, lastPerm); err != nil {
-			return err
+		it := &item{q: q, ev: ev, left: len(q.Routes)}
+		items = append(items, it)
+		if q.Digest {
+			for _, r := range q.Routes {
+				if digests[r] == nil {
+					digestRoutes = append(digestRoutes, r)
+				}
+				digests[r] = append(digests[r], it)
+			}
 		}
 	}
-	return e.finish(ctx, rep, "", "")
+
+	// settle records one send to route covering its. stop means a
+	// transient error: leave everything else for a later flush.
+	settle := func(its []*item, route, ch, ts string, sendErr error) (stop bool, err error) {
+		perm := sendErr != nil && e.Errors.Permanent != nil && e.Errors.Permanent(sendErr)
+		if sendErr != nil && !perm {
+			rep.SlackErr = sendErr
+			for _, it := range its {
+				if now.Sub(it.q.At) > MaxDeliveryAge {
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s: gave up after %s: %v", it.ev.ID, MaxDeliveryAge, sendErr))
+					err = e.DB.Done(ctx, it.q.ID, "gave up: "+sendErr.Error())
+				} else {
+					wait := max(backoff(it.q.Attempts), retryAfter(e.Errors.RetryAfter, sendErr))
+					err = e.DB.Retry(ctx, it.q.ID, sendErr.Error(), now.Add(wait))
+				}
+				if err != nil {
+					return true, err
+				}
+			}
+			return true, nil
+		}
+		failure := ""
+		if perm {
+			failure = sendErr.Error()
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s → %s: %v (dropped)", its[0].ev.ID, route, sendErr))
+			rep.Dropped = append(rep.Dropped, RouteError{Route: route, Err: sendErr})
+		} else {
+			rep.Delivered++
+		}
+		for _, it := range its {
+			if err := e.DB.Delivered(ctx, it.q.ID, route, ch, ts, failure, now); err != nil {
+				return true, err
+			}
+			if perm {
+				it.perm = failure
+			}
+			if it.left--; it.left == 0 {
+				if err := e.DB.Done(ctx, it.q.ID, it.perm); err != nil {
+					return true, err
+				}
+			}
+		}
+		return false, nil
+	}
+
+	for _, route := range digestRoutes {
+		its := digests[route]
+		evs := make([]event.Event, len(its))
+		for i, it := range its {
+			evs[i] = it.ev
+		}
+		ch, ts, sendErr := e.Sink.DeliverDigest(ctx, route, evs)
+		if sendErr == nil {
+			e.log().Info("sent digest", "route", route, "events", len(evs))
+		}
+		if stop, err := settle(its, route, ch, ts, sendErr); stop || err != nil {
+			return e.finish(ctx, rep, err)
+		}
+	}
+
+	for _, it := range items {
+		if it.q.Digest {
+			continue
+		}
+		for _, route := range it.q.Routes {
+			var th Thread
+			if e.Config.Slack.ThreadByItem {
+				if th.Channel, th.TS, err = e.DB.ThreadRoot(ctx, it.ev.Ref(), route); err != nil {
+					return err
+				}
+			}
+			ch, ts, sendErr := e.Sink.Deliver(ctx, it.ev, route, th)
+			if sendErr == nil {
+				e.log().Info("sent", "event", it.ev.ID, "type", it.ev.Type, "ref", it.ev.Ref(), "route", route, "threaded", th.TS != "")
+			}
+			if stop, err := settle([]*item{it}, route, ch, ts, sendErr); stop || err != nil {
+				return e.finish(ctx, rep, err)
+			}
+		}
+	}
+	return e.finish(ctx, rep, nil)
 }
 
-func (e *Engine) finish(ctx context.Context, rep *Report, doneID, why string) error {
-	if doneID != "" {
-		if err := e.DB.Done(ctx, doneID, why); err != nil {
-			return err
-		}
+func (e *Engine) finish(ctx context.Context, rep *Report, err error) error {
+	if err != nil {
+		return err
 	}
-	n, err := e.DB.Backlog(ctx)
-	rep.Backlog = n
+	if rep.Backlog, err = e.DB.Backlog(ctx); err != nil {
+		return err
+	}
+	rep.Held, err = e.DB.Held(ctx)
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/jflowers/gh-slack-notify/internal/engine"
 	"github.com/jflowers/gh-slack-notify/internal/event"
 	"github.com/jflowers/gh-slack-notify/internal/render"
 )
@@ -27,13 +28,28 @@ func (s *Sink) Channel(ctx context.Context, route string) (string, error) {
 	return route, nil // "#name" and channel IDs both work as-is
 }
 
-// Deliver posts e to route and returns where it landed.
-func (s *Sink) Deliver(ctx context.Context, e event.Event, route string) (channel, ts string, err error) {
+// Deliver posts e to route, as a reply under thread when it's set, and
+// returns where it landed.
+func (s *Sink) Deliver(ctx context.Context, e event.Event, route string, thread engine.Thread) (channel, ts string, err error) {
+	ch := thread.Channel
+	if thread.TS == "" || ch == "" {
+		if ch, err = s.Channel(ctx, route); err != nil {
+			return "", "", err
+		}
+		thread.TS = ""
+	}
+	text, blocks := render.Slack(e)
+	p, err := s.Client.Post(ctx, Message{Channel: ch, Text: text, Blocks: blocks, ThreadTS: thread.TS})
+	return p.Channel, p.TS, err
+}
+
+// DeliverDigest posts one summary of the events quiet hours held.
+func (s *Sink) DeliverDigest(ctx context.Context, route string, evs []event.Event) (channel, ts string, err error) {
 	ch, err := s.Channel(ctx, route)
 	if err != nil {
 		return "", "", err
 	}
-	text, blocks := render.Slack(e)
+	text, blocks := render.SlackDigest(evs)
 	p, err := s.Client.Post(ctx, Message{Channel: ch, Text: text, Blocks: blocks})
 	return p.Channel, p.TS, err
 }

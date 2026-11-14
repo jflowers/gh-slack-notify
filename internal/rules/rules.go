@@ -4,6 +4,7 @@ package rules
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jflowers/gh-slack-notify/internal/config"
 	"github.com/jflowers/gh-slack-notify/internal/event"
@@ -13,14 +14,19 @@ import (
 type Decision struct {
 	Notify  bool
 	Route   []string
-	Matched []string // names of the rules that matched, in order
-	Reason  string   // why the event is muted; empty when Notify is true
+	Matched []string           // names of the rules that matched, in order
+	Reason  string             // why the event is muted; empty when Notify is true
+	Quiet   *config.QuietHours // quiet hours in force for this event (nil/empty: none)
+
+	// HeldUntil is set by the engine, not the rules, when quiet hours hold
+	// the event for a digest sent at this time.
+	HeldUntil time.Time
 }
 
 // Evaluate starts from [defaults], applies every matching rule in order (the
 // last matching rule wins per field), then applies the author ignore list.
 func Evaluate(c *config.Config, e event.Event) Decision {
-	d := Decision{Route: c.Defaults.Route}
+	d := Decision{Route: c.Defaults.Route, Quiet: c.Defaults.QuietHours}
 	ignore := c.Defaults.IgnoreAuthors
 	d.Notify = slices.Contains(c.Defaults.Events, e.Type)
 	if !d.Notify {
@@ -46,6 +52,9 @@ func Evaluate(c *config.Config, e event.Event) Decision {
 		}
 		if r.Then.IgnoreAuthors != nil {
 			ignore = *r.Then.IgnoreAuthors
+		}
+		if r.Then.QuietHours != nil {
+			d.Quiet = r.Then.QuietHours
 		}
 	}
 
