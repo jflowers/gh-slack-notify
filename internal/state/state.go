@@ -252,3 +252,33 @@ func (t *Tx) PrunePRs(cycleStart time.Time) error {
 	_, err := t.tx.Exec(`DELETE FROM pr_ready WHERE seen_at < ?`, fmtTime(cycleStart))
 	return err
 }
+
+// ReviewRequest returns what's known about an open review request on a PR.
+func (t *Tx) ReviewRequest(nodeID string) (known bool, requestedAt time.Time, err error) {
+	var v string
+	err = t.tx.QueryRow(`SELECT requested_at FROM review_requests WHERE node_id = ?`, nodeID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	requestedAt, err = parseTime(v)
+	return true, requestedAt, err
+}
+
+// SetReviewRequest records an open review request as seen at now.
+func (t *Tx) SetReviewRequest(nodeID, ref string, requestedAt, now time.Time) error {
+	_, err := t.tx.Exec(`INSERT INTO review_requests(node_id, ref, requested_at, seen_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(node_id) DO UPDATE SET ref = excluded.ref, requested_at = excluded.requested_at, seen_at = excluded.seen_at`,
+		nodeID, ref, fmtTime(requestedAt), fmtTime(now))
+	return err
+}
+
+// PruneReviewRequests forgets requests not seen since cycleStart (reviewed,
+// withdrawn, or the PR closed), so a later re-request fires again. Call it
+// only after a successful fetch.
+func (t *Tx) PruneReviewRequests(cycleStart time.Time) error {
+	_, err := t.tx.Exec(`DELETE FROM review_requests WHERE seen_at < ?`, fmtTime(cycleStart))
+	return err
+}

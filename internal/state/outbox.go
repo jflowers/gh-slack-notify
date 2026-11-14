@@ -32,6 +32,13 @@ var migrations = []string{
 	// 2: digests. Events held by quiet hours are sent together as one
 	// summary per route; their delivery rows share the digest's ts.
 	`ALTER TABLE events ADD COLUMN digest INTEGER NOT NULL DEFAULT 0;`,
+	// 3: open review requests, to notify once when one appears.
+	`CREATE TABLE IF NOT EXISTS review_requests (
+	   node_id      TEXT PRIMARY KEY,
+	   ref          TEXT NOT NULL,
+	   requested_at TEXT NOT NULL,
+	   seen_at      TEXT NOT NULL
+	 );`,
 }
 
 func migrate(db *sql.DB) error {

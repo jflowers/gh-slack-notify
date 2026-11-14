@@ -225,3 +225,62 @@ func TestNoRetryOnClientErrors(t *testing.T) {
 		t.Fatalf("404 must not be retried: %v, %d calls", err, calls)
 	}
 }
+
+func TestReviewRequests(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.Unmarshal(b, &req)
+		queries = append(queries, req.Variables["q"].(string))
+		var q struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(b, &q)
+		if teamsAsked := strings.Contains(q.Query, "on Team"); teamsAsked != strings.HasPrefix(req.Variables["q"].(string), "is:pr is:open archived:false review-requested") {
+			t.Errorf("team fields must be requested only with teams (they need read:org): %s", q.Query)
+		}
+		fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+		  {"id":"PR_9","number":9,"title":"Add X","url":"https://github.com/o/r/pull/9","isDraft":false,
+		   "author":{"login":"alice"},"repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[]},
+		   "timelineItems":{"nodes":[
+		     {"createdAt":"2026-11-10T10:00:00Z","actor":{"login":"alice"},"requestedReviewer":{"__typename":"User","login":"jflowers"}},
+		     {"createdAt":"2026-11-11T10:00:00Z","actor":{"login":"bot"},"requestedReviewer":{"__typename":"Team","slug":"core","organization":{"login":"o"}}},
+		     {"createdAt":"2026-11-12T10:00:00Z","actor":{"login":"alice"},"requestedReviewer":{"__typename":"User","login":"someone-else"}},
+		     {"createdAt":"2026-11-13T10:00:00Z","actor":{"login":"carol"},"requestedReviewer":{"__typename":"User","login":"JFlowers"}}]}},
+		  {"id":"PR_11","number":11,"title":"bump","url":"u","author":{"login":"dependabot"},"repository":{"nameWithOwner":"o/r"},
+		   "timelineItems":{"nodes":[{"createdAt":"2026-11-13T10:00:00Z","actor":{"__typename":"Bot","login":"dependabot"},"requestedReviewer":{"__typename":"User","login":"jflowers"}}]}},
+		  {"id":"PR_10","number":10,"title":"Old","url":"u","author":null,"repository":{"nameWithOwner":"o/r"},
+		   "timelineItems":{"nodes":[]}},
+		  {}]}}}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "t")
+
+	rrs, err := c.ReviewRequests(context.Background(), "jflowers", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rrs) != 3 || !strings.Contains(queries[0], "user-review-requested:jflowers") {
+		t.Fatalf("got %d results for %q", len(rrs), queries[0])
+	}
+	r := rrs[0]
+	want := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	if r.Author != "alice" || r.Requester != "carol" || !r.RequestedAt.Equal(want) || r.Team != "" {
+		t.Errorf("should take the latest request naming me (case-insensitive): %+v", r)
+	}
+	if rrs[1].Requester != "dependabot[bot]" {
+		t.Errorf("bots need the [bot] suffix so ignore_authors matches: %q", rrs[1].Requester)
+	}
+	if rrs[2].Requester != "" || !rrs[2].RequestedAt.IsZero() || rrs[2].Author != "" {
+		t.Errorf("no timeline: %+v", rrs[2])
+	}
+
+	// With teams, the search widens; a later direct request still wins.
+	rrs, _ = c.ReviewRequests(context.Background(), "jflowers", true)
+	if !strings.Contains(queries[1], " review-requested:jflowers") || rrs[0].Requester != "carol" {
+		t.Errorf("teams: q=%q %+v", queries[1], rrs[0])
+	}
+}

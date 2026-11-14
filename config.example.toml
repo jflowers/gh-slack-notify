@@ -14,7 +14,7 @@ user = "jflowers"
 
 # Baseline for every event, before rules.
 [defaults]
-events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge"]
+events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested"]
 route = ["dm"]
 ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitive
 
@@ -32,6 +32,9 @@ ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitiv
 # grace 5m) and connect its Slack integration, so you hear when this stops.
 # heartbeat_url = "https://hc-ping.com/your-uuid"
 # alerts = true               # DM me about problems I must fix (bad token, SSO, unusable channel)
+
+[review_requested]
+include_teams = false         # also requests to teams you're in (CODEOWNERS); needs read:org
 
 [ready_to_merge]
 require_approval = true       # reviewDecision must be APPROVED

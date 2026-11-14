@@ -22,11 +22,12 @@ type Thread struct {
 
 // GitHub implements engine.GitHub over in-memory threads.
 type GitHub struct {
-	mu      sync.Mutex
-	Threads map[string]*Thread // key "owner/name#N"
-	PRs     []github.PR
-	Errs    map[string]error // key → error returned by Issue()
-	Calls   int
+	mu         sync.Mutex
+	Threads    map[string]*Thread // key "owner/name#N"
+	PRs        []github.PR
+	ReviewReqs []github.ReviewRequest // open review requests for the user
+	Errs       map[string]error       // key → error returned by Issue()
+	Calls      int
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -152,4 +153,13 @@ func repoOf(k string) string {
 		}
 	}
 	return k
+}
+
+func (g *GitHub) ReviewRequests(_ context.Context, _ string, _ bool) ([]github.ReviewRequest, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.Errs["review_requests"]; err != nil {
+		return nil, err
+	}
+	return append([]github.ReviewRequest(nil), g.ReviewReqs...), nil
 }
