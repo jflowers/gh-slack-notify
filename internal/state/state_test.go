@@ -35,7 +35,7 @@ func TestMigrateFromM1(t *testing.T) {
 		t.Error("old row lost")
 	}
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
-	if err := tx.Record("comment:2", "comment", "o/r#1", true, "dm,#x", now, []byte(`{}`)); err != nil {
+	if err := tx.Record(Rec{ID: "comment:2", Type: "comment", Ref: "o/r#1", Notified: true, Route: "dm,#x", At: now, Payload: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
 	tx.Commit()

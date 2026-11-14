@@ -1,6 +1,6 @@
 # gh-slack-notify — spec
 
-Status: M1 (engine), M2 (delivery) and M3 (mini1 deploy via mise + chezmoi) implemented, 2026-11-14. Owner: jflowers.
+Status: M1–M4 implemented (engine, delivery, mini1 deploy via mise + chezmoi, quiet hours and threading), 2026-11-14. Owner: jflowers.
 
 A small always-on daemon that watches GitHub on my behalf and sends Slack
 messages for the handful of events I actually care about, with rules that
@@ -268,8 +268,13 @@ are mrkdwn links, not buttons: a button would need Slack interactivity,
 which this app doesn't have. GitHub text is escaped, so `<!channel>` in a
 comment can't ping anyone. Link unfurling is off.
 
-`thread_by_item = true` (off by default) posts every later event for the same
-issue/PR as a reply in the thread under the first message, per destination.
+`slack.thread_by_item = true` (off by default) posts every later event for
+the same issue/PR as a reply under the first message about it, per
+destination. The root is the earliest single message recorded for that item
+and route, so threads last as long as the 30-day dedupe history; a digest
+never becomes a root. Caveat: Slack only notifies you of replies in threads
+you follow, and you don't automatically follow a bot's DM thread, so later
+events can arrive silently. That's why it's off by default.
 
 ### 6.3 Quiet hours
 
@@ -281,8 +286,22 @@ tz = "America/New_York"
 mode = "digest"      # "digest": hold, then send one summary at `end` | "drop"
 ```
 
-Rules can override quiet hours, for example `quiet_hours = {}` on `mention`
-events so they always come through.
+The window is checked when an event is first seen. Overnight windows (start
+after end) are supported; `mode` defaults to `digest`.
+
+- **digest:** the event goes into the outbox held until `end`. When the
+  window ends, everything held for a route goes out as one message: a
+  header ("🌙 While you were away: 7 GitHub events on 3 items"), then one line
+  per issue/PR listing what happened, each linked to its comment or review
+  (up to 40 events; the rest are counted). If Slack is down at that point,
+  the digest retries like any other message.
+- **drop:** the event is recorded as muted ("quiet hours"), so it's never
+  sent.
+
+Rules can override quiet hours with `then.quiet_hours`: a full table
+replaces the window, and an empty one (`quiet_hours = {}`) turns it off, for
+example on `mention` events so they always come through. `once --dry-run`
+shows held events as "held for the digest at …".
 
 ## 7. State
 

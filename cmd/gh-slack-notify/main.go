@@ -531,6 +531,7 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 		return fmt.Errorf("%d problem(s)", problems)
 	}
 	ok("valid: user %s, %d rule(s), defaults route to %s", cfg.GitHub.User, len(cfg.Rules), strings.Join(cfg.Defaults.Route, ", "))
+	ok("quiet hours: %s; one thread per issue/PR: %v", cfg.Defaults.QuietHours, cfg.Slack.ThreadByItem)
 	if cfg.UsesDM() && cfg.Slack.DMUser == "" {
 		fail(`slack.dm_user is not set, but routes use "dm"`)
 	}

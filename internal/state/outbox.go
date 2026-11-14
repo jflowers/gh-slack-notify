@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,6 +29,9 @@ var migrations = []string{
 	   at       TEXT NOT NULL,
 	   PRIMARY KEY (event_id, route)
 	 );`,
+	// 2: digests. Events held by quiet hours are sent together as one
+	// summary per route; their delivery rows share the digest's ts.
+	`ALTER TABLE events ADD COLUMN digest INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -62,13 +66,14 @@ type Queued struct {
 	Routes   []string // routes not yet delivered
 	Attempts int
 	At       time.Time // when it was recorded
+	Digest   bool      // held by quiet hours; send in a summary
 }
 
 // Pending returns outbox entries due at now, oldest first. These calls run
 // outside a cycle's transaction, each committing on its own, so a crash
 // mid-delivery loses at most the record of one message.
 func (d *DB) Pending(ctx context.Context, now time.Time) ([]Queued, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT id, payload, route, attempts, at FROM events
+	rows, err := d.db.QueryContext(ctx, `SELECT id, payload, route, attempts, at, digest FROM events
 		WHERE pending = 1 AND next_try <= ? ORDER BY at, id`, fmtTime(now))
 	if err != nil {
 		return nil, err
@@ -77,7 +82,7 @@ func (d *DB) Pending(ctx context.Context, now time.Time) ([]Queued, error) {
 	for rows.Next() {
 		var q Queued
 		var payload, route, at string
-		if err := rows.Scan(&q.ID, &payload, &route, &q.Attempts, &at); err != nil {
+		if err := rows.Scan(&q.ID, &payload, &route, &q.Attempts, &at, &q.Digest); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -146,6 +151,25 @@ func (d *DB) Retry(ctx context.Context, id, lastErr string, next time.Time) erro
 	_, err := d.db.ExecContext(ctx, `UPDATE events SET attempts = attempts + 1, last_error = ?, next_try = ? WHERE id = ?`,
 		lastErr, fmtTime(next), id)
 	return err
+}
+
+// ThreadRoot returns where the first message about ref went on route, for
+// replying in its thread. Digests never start threads. Empty if none.
+func (d *DB) ThreadRoot(ctx context.Context, ref, route string) (channel, ts string, err error) {
+	err = d.db.QueryRowContext(ctx, `SELECT dl.channel, dl.ts FROM deliveries dl JOIN events e ON e.id = dl.event_id
+		WHERE e.ref = ? AND dl.route = ? AND dl.ts != '' AND e.digest = 0
+		ORDER BY dl.at, dl.rowid LIMIT 1`, ref, route).Scan(&channel, &ts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return channel, ts, err
+}
+
+// Held counts digest events waiting for their quiet hours to end.
+func (d *DB) Held(ctx context.Context) (int, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE pending = 1 AND digest = 1`).Scan(&n)
+	return n, err
 }
 
 // Backlog counts outbox entries, due or not.

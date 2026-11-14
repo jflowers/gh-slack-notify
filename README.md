@@ -7,8 +7,9 @@ that become ready to merge. Rules can differ per org and per repo.
 It runs as an always-on polling daemon (systemd on a small Linux box) and
 needs nothing installed in any GitHub org.
 
-Status: M1–M3 are done (engine, Slack delivery, mini1 deployment). Quiet
-hours and threading are M4. See [SPEC.md](SPEC.md).
+Status: M1–M4 are done: the engine, Slack delivery, mini1 deployment, and
+quiet hours (with a morning digest) and per-PR threading. See
+[SPEC.md](SPEC.md).
 
 ## Slack setup
 

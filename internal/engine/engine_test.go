@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,18 +17,38 @@ import (
 
 // sink records deliveries. fail[route] makes that route return an error.
 type sink struct {
-	got    []event.Event
-	routes []string
-	fail   map[string]error
+	got     []event.Event
+	routes  []string
+	threads []string   // "event→thread ts" for each threaded post
+	digests [][]string // event IDs of each digest
+	fail    map[string]error
+	n       int
 }
 
-func (s *sink) Deliver(_ context.Context, e event.Event, route string) (string, string, error) {
+func (s *sink) post() string { s.n++; return fmt.Sprintf("%d.0", s.n) }
+
+func (s *sink) Deliver(_ context.Context, e event.Event, route string, th Thread) (string, string, error) {
 	if err := s.fail[route]; err != nil {
 		return "", "", err
 	}
 	s.got = append(s.got, e)
 	s.routes = append(s.routes, e.ID+"→"+route)
-	return "C1", "1.0", nil
+	if th.TS != "" {
+		s.threads = append(s.threads, e.ID+"→"+th.TS)
+	}
+	return "C1", s.post(), nil
+}
+
+func (s *sink) DeliverDigest(_ context.Context, route string, evs []event.Event) (string, string, error) {
+	if err := s.fail[route]; err != nil {
+		return "", "", err
+	}
+	var ids []string
+	for _, e := range evs {
+		ids = append(ids, e.ID)
+	}
+	s.digests = append(s.digests, ids)
+	return "C1", s.post(), nil
 }
 
 func (s *sink) take() []string {
