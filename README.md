@@ -66,25 +66,18 @@ only the route they happened on and are logged.
 
 ## Deploy to mini1
 
-One-time setup on the Mac:
+mini1 runs it as a systemd user service managed by the dotfiles repo, like
+herdr: mise installs the binary from a version tag, and chezmoi installs the
+unit, the config and the tokens. See [SPEC.md §8](SPEC.md#8-operations-mini1)
+for the pieces. Day to day:
 
-1. Make a **classic** GitHub PAT with the `repo` and `notifications` scopes
-   (fine-grained tokens can't read notifications), authorize it for any SSO
-   orgs, and store it: `security add-generic-password -U -s gh-slack-notify -a github-token -w`
-   (local runs will then use it too, instead of `gh auth token`).
-2. Make a healthchecks.io check (period 2 min, grace 5 min), connect its Slack
-   integration, and put its ping URL in `health.heartbeat_url`.
-3. `ssh mini1 true` once to accept mini1's host key.
+- **Release:** tag `vX.Y.Z` here, then bump
+  `"go:github.com/jflowers/gh-slack-notify/cmd/gh-slack-notify"` in the
+  dotfiles' `dot_config/mise/config.toml`.
+- **Config:** edit `dot_config/gh-slack-notify/config.toml` in the dotfiles.
+- **Tokens:** `secrets/encrypt.sh edit gh-slack-notify` in the dotfiles. The
+  GitHub one is a classic PAT with `repo` and `notifications`.
+- **Logs:** `ssh mini1 journalctl --user -u gh-slack-notify -f`
 
-Then (each step asks for your sudo password on mini1):
-
-```bash
-make deploy         # binary + systemd unit; installs, doesn't start yet
-make push-config    # validates and installs your config
-make push-secrets   # both tokens from the Keychain → root-only files
-make deploy         # now starts it, and shows its status
-make logs           # follow it
-```
-
-Later, `make deploy` ships a new build and `make push-config` a config
-change (reloaded without a restart).
+Commit, and the fleet rollout applies it. Don't also run `gh-slack-notify run`
+on a Mac once mini1 is live, or you'll get every message twice.

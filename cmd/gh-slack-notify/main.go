@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,8 +49,7 @@ Commands:
   test-slack [route]                      send a test message to a route (default: dm)
 
 Global flags:
-  --config PATH             config file (default: $GH_SLACK_NOTIFY_CONFIG,
-                            /etc/gh-slack-notify/config.toml, or
+  --config PATH             config file (default: $GH_SLACK_NOTIFY_CONFIG or
                             ~/.config/gh-slack-notify/config.toml)
   --state PATH              state database (default: $STATE_DIRECTORY/state.db or
                             ~/.local/state/gh-slack-notify/state.db)
@@ -64,8 +64,19 @@ Keychain items use service "gh-slack-notify" and account "github-token" or
   -v                        debug logging
 `
 
-// version is set at build time with -ldflags "-X main.version=…".
-var version = "dev"
+// version can be set with -ldflags "-X main.version=…"; otherwise it comes
+// from the module version `go install …@v0.1.0` records.
+var version = ""
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 type globals struct {
 	configPath string
@@ -132,7 +143,7 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s: valid (user %s, %d rule(s))\n", configPath(g), cfg.GitHub.User, len(cfg.Rules))
 		return nil
 	case "version":
-		fmt.Fprintln(out, version)
+		fmt.Fprintln(out, buildVersion())
 		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
@@ -148,9 +159,6 @@ func configPath(g globals) string {
 	}
 	if p := os.Getenv("GH_SLACK_NOTIFY_CONFIG"); p != "" {
 		return p
-	}
-	if _, err := os.Stat("/etc/gh-slack-notify/config.toml"); err == nil {
-		return "/etc/gh-slack-notify/config.toml"
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "gh-slack-notify", "config.toml")
@@ -390,7 +398,7 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 		log.Warn("health.heartbeat_url is not set; nothing will notice if this daemon stops")
 	}
 
-	log.Info("starting", "version", version, "user", e.Config.GitHub.User, "config", path, "rules", len(e.Config.Rules),
+	log.Info("starting", "version", buildVersion(), "user", e.Config.GitHub.User, "config", path, "rules", len(e.Config.Rules),
 		"poll_interval", e.Config.GitHub.PollInterval.Duration)
 	err = e.Run(ctx, engine.RunHooks{
 		Reload:       reload,

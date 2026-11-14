@@ -1,5 +1,5 @@
-# gh-slack-notify example config. Copy to ~/.config/gh-slack-notify/config.toml
-# (or /etc/gh-slack-notify/config.toml on the server). No secrets go here.
+# gh-slack-notify example config. Copy to ~/.config/gh-slack-notify/config.toml.
+# No tokens go here (the heartbeat URL is the only mildly sensitive value).
 
 [github]
 user = "jflowers"
