@@ -328,7 +328,17 @@ type MergedPR struct {
 	Labels                       []string
 	MergedBy                     string // empty if GitHub didn't say
 	MergedAt                     time.Time
+	// Via is "auto-merge" or "merge queue" when GitHub did the merge later,
+	// on behalf of whoever turned it on (who GitHub then credits as
+	// MergedBy); empty for a merge someone clicked.
+	Via string
 }
+
+// Values of MergedPR.Via.
+const (
+	ViaAutoMerge  = "auto-merge"
+	ViaMergeQueue = "merge queue"
+)
 
 const mergedQuery = `query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 40, after: $after) {
@@ -340,10 +350,36 @@ const mergedQuery = `query($q: String!, $after: String) {
         mergedBy { __typename login }
         repository { nameWithOwner }
         labels(first: 20) { nodes { name } }
+        timelineItems(last: 10, itemTypes: [AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+          nodes { __typename ... on RemovedFromMergeQueueEvent { reason } }
+        }
       }
     }
   }
 }`
+
+// mergedVia reads how a PR got merged from its last auto-merge and merge
+// queue events: auto-merge still on, or leaving the queue because it merged,
+// means GitHub did the merge.
+func mergedVia(events []struct {
+	Typename string `json:"__typename"`
+	Reason   string `json:"reason"`
+}) string {
+	if len(events) == 0 {
+		return ""
+	}
+	switch last := events[len(events)-1]; last.Typename {
+	case "AutoMergeEnabledEvent":
+		return ViaAutoMerge
+	case "AddedToMergeQueueEvent":
+		return ViaMergeQueue
+	case "RemovedFromMergeQueueEvent":
+		if strings.EqualFold(last.Reason, "merged") {
+			return ViaMergeQueue
+		}
+	}
+	return ""
+}
 
 // MergedPRs lists login's pull requests merged at or after since (to the
 // second; GitHub's search takes a datetime).
@@ -369,6 +405,12 @@ func (c *Client) MergedPRs(ctx context.Context, login string, since time.Time) (
 				Name string `json:"name"`
 			} `json:"nodes"`
 		} `json:"labels"`
+		Timeline struct {
+			Nodes []struct {
+				Typename string `json:"__typename"`
+				Reason   string `json:"reason"`
+			} `json:"nodes"`
+		} `json:"timelineItems"`
 	}
 	var out []MergedPR
 	q := fmt.Sprintf("is:pr is:merged author:%s merged:>=%s", login, since.UTC().Format("2006-01-02T15:04:05Z"))
@@ -390,7 +432,8 @@ func (c *Client) MergedPRs(ctx context.Context, login string, since time.Time) (
 			if n.ID == "" || n.MergedAt.IsZero() {
 				continue
 			}
-			m := MergedPR{ID: n.ID, Repo: n.Repository.NameWithOwner, Number: n.Number, Title: n.Title, URL: n.URL, MergedAt: n.MergedAt}
+			m := MergedPR{ID: n.ID, Repo: n.Repository.NameWithOwner, Number: n.Number, Title: n.Title, URL: n.URL, MergedAt: n.MergedAt,
+				Via: mergedVia(n.Timeline.Nodes)}
 			if n.Author != nil {
 				m.Author = n.Author.Login
 			}

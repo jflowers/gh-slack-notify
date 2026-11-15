@@ -19,7 +19,7 @@ Notify me in Slack when:
 | `approved` | a review on my PR is submitted with "Approve" |
 | `ready_to_merge` | one of my open PRs moves from not mergeable to mergeable (see §4.3) |
 | `review_requested` | someone requests my review on an open PR, or requests it again after I've reviewed (see §4.4) |
-| `merged` | someone else merges one of my PRs (see §4.5) |
+| `merged` | someone else merges one of my PRs, or auto-merge or a merge queue I turned on does (see §4.5) |
 
 And:
 
@@ -197,8 +197,16 @@ only moves after a successful search, so an outage loses nothing.
 
 - The event ID is `merged:<PR node ID>`; a PR merges once.
 - The actor is whoever merged (`mergedBy`; bots get `[bot]` as in §4.4).
-  Merges I did myself are dropped like my other actions (`ignore_self`).
-  That includes auto-merge I enabled, which GitHub credits to me.
+  Merges I did myself are dropped like my other actions (`ignore_self`),
+  except ones GitHub made later on my behalf: auto-merge I turned on, or a
+  merge queue I added the PR to. GitHub credits those to me as `mergedBy`,
+  but they happen after I've moved on, so they're news. They show as
+  "o/r#9 … was merged (auto-merge)" or "(merge queue)".
+- How it merged comes from the PR's last auto-merge and merge-queue timeline
+  events: `AutoMergeEnabledEvent` still in effect → auto-merge;
+  `AddedToMergeQueueEvent`, or `RemovedFromMergeQueueEvent` with reason
+  `merged` → merge queue; auto-merge turned off or the PR dequeued for any
+  other reason → I clicked merge myself.
 - The first run only sets the watermark (and `merged_start`, which the
   overlap never reaches before), unless `--backfill` covers older merges.
 - If no default or rule can ever send `merged`, the search is skipped.
