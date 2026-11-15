@@ -23,6 +23,7 @@ type Config struct {
 	ReadyToMerge ReadyToMerge `toml:"ready_to_merge"`
 	Health       Health       `toml:"health"`
 	ReviewReq    ReviewReq    `toml:"review_requested"`
+	Merged       Merged       `toml:"merged"`
 	Rules        []Rule       `toml:"rule"`
 }
 
@@ -32,6 +33,14 @@ type ReviewReq struct {
 	// CODEOWNERS), not just you. Off by default: usually noisy. Needs the
 	// read:org scope on the GitHub token, to read team names.
 	IncludeTeams bool `toml:"include_teams"`
+}
+
+// Merged tunes merged events.
+type Merged struct {
+	// IncludeSelf also fires for merges GitHub credits to you (you clicked
+	// merge, or an agent or script using your account did). Off by default:
+	// ignore_self drops them, except auto-merge and merge-queue merges.
+	IncludeSelf bool `toml:"include_self"`
 }
 
 // Health is how the daemon reports on itself.
