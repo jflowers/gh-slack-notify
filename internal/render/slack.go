@@ -24,6 +24,8 @@ func Slack(e event.Event) (text string, blocks []any) {
 	switch {
 	case e.Type == event.ReadyToMerge:
 		head = fmt.Sprintf("%s %s %s · %s", Emoji[e.Type], link, e.Verb(), esc(e.Title))
+	case e.Type == event.Merged && e.Actor == "":
+		head = fmt.Sprintf("%s %s was merged · %s", Emoji[e.Type], link, esc(e.Title))
 	case e.Type == event.ReviewRequested && e.Actor == "":
 		head = fmt.Sprintf("%s Your review was requested on %s · %s%s", Emoji[e.Type], link, esc(e.Title), esc(viaTeam(e)))
 	default:
@@ -111,6 +113,8 @@ func SlackDigest(evs []event.Event) (text string, blocks []any) {
 		switch {
 		case e.Type == event.ReadyToMerge:
 			line = fmt.Sprintf("%s <%s|%s>", Emoji[e.Type], escURL(e.URL), e.Verb())
+		case e.Type == event.Merged && e.Actor == "":
+			line = fmt.Sprintf("%s <%s|merged>", Emoji[e.Type], escURL(e.URL))
 		case e.Actor == "":
 			line = fmt.Sprintf("%s <%s|review requested>", Emoji[e.Type], escURL(e.URL))
 		default:

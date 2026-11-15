@@ -14,7 +14,7 @@ user = "jflowers"
 
 # Baseline for every event, before rules.
 [defaults]
-events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested"]
+events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested", "merged"]
 route = ["dm"]
 ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitive
 

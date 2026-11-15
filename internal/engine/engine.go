@@ -28,6 +28,11 @@ const Overlap = 2 * time.Minute
 // Retention is how long dedupe and thread rows are kept.
 const Retention = 30 * 24 * time.Hour
 
+// MergedOverlap is how far back each merged-PR search reaches before the
+// previous one. GitHub's search index can lag a merge by minutes; seen-event
+// dedupe makes the overlap free.
+const MergedOverlap = time.Hour
+
 // ThreadConcurrency bounds parallel thread fetches (GitHub discourages
 // heavy concurrency; 6 keeps a backfill fast without tripping secondary limits).
 const ThreadConcurrency = 6
@@ -38,6 +43,7 @@ type GitHub interface {
 	Notifications(ctx context.Context, since time.Time, ifModifiedSince string) (github.NotificationsResult, error)
 	MyOpenPRs(ctx context.Context, login string, detail func(github.PR) bool) ([]github.PR, error)
 	ReviewRequests(ctx context.Context, login string, teams bool) ([]github.ReviewRequest, error)
+	MergedPRs(ctx context.Context, login string, since time.Time) ([]github.MergedPR, error)
 }
 
 // RouteError is a delivery that failed permanently on one route.
@@ -177,6 +183,7 @@ func (e *Engine) Cycle(ctx context.Context, opts Options) (rep Report, err error
 	events := e.pollThreads(ctx, tx, &rep, notifSince, floor, lastMod, now)
 	events = append(events, e.pollReady(ctx, tx, &rep, firstRun && opts.Backfill == 0, now)...)
 	events = append(events, e.pollReviewRequests(ctx, tx, &rep, floor, now)...)
+	events = append(events, e.pollMerged(ctx, tx, &rep, floor, now)...)
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
 	inCycle := map[string]bool{}
@@ -586,6 +593,64 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 		}
 	}
 	if err := tx.PrunePRs(now); err != nil {
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	return out
+}
+
+// pollMerged finds the user's PRs merged since the last poll (less
+// MergedOverlap) and emits a merged event for each. On the feature's first
+// run it only sets the watermark, unless a backfill floor asks for history.
+// Merges by the user themself are dropped like their other actions
+// (ignore_self).
+func (e *Engine) pollMerged(ctx context.Context, tx *state.Tx, rep *Report, floor, now time.Time) []event.Event {
+	if !e.Config.MayNotify(event.Merged) {
+		return nil
+	}
+	since, err := tx.GetTime("merged_since")
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "merged PRs: "+err.Error())
+		return nil
+	}
+	// The overlap never reaches back before the feature started, or merges
+	// from just before then would fire on its second run.
+	start, err := tx.GetTime("merged_start")
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "merged PRs: "+err.Error())
+		return nil
+	}
+	if !since.IsZero() {
+		since = since.Add(-MergedOverlap)
+		if since.Before(start) {
+			since = start
+		}
+	}
+	if !floor.IsZero() && (since.IsZero() || floor.Before(since)) {
+		since = floor
+	}
+	if since.IsZero() { // first run, no backfill: start watching from now
+		for _, k := range []string{"merged_start", "merged_since"} {
+			if err := tx.SetTime(k, now); err != nil {
+				rep.Warnings = append(rep.Warnings, err.Error())
+			}
+		}
+		return nil
+	}
+	merges, err := e.GitHub.MergedPRs(ctx, e.Config.GitHub.User, since)
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "merged PRs: "+err.Error())
+		rep.Errors = append(rep.Errors, err)
+		rep.SourceFailed = true
+		return nil
+	}
+	var out []event.Event
+	for _, m := range merges {
+		if e.Config.IgnoreSelf() && strings.EqualFold(m.MergedBy, e.Config.GitHub.User) {
+			continue
+		}
+		out = append(out, classify.MergedEvent(m))
+	}
+	if err := tx.SetTime("merged_since", now); err != nil {
 		rep.Warnings = append(rep.Warnings, err.Error())
 	}
 	return out

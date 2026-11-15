@@ -308,12 +308,7 @@ func (c *Client) ReviewRequests(ctx context.Context, login string, teams bool) (
 					rr.Team = t.Reviewer.Organization.Login + "/" + t.Reviewer.Slug
 				}
 				if t.Actor != nil {
-					rr.Requester = t.Actor.Login
-					// GraphQL names bots without the "[bot]" the REST API
-					// uses; add it so ignore_authors = ["*[bot]"] matches.
-					if t.Actor.Typename == "Bot" && !strings.HasSuffix(rr.Requester, "[bot]") {
-						rr.Requester += "[bot]"
-					}
+					rr.Requester = botLogin(t.Actor.Typename, t.Actor.Login)
 				}
 			}
 			out = append(out, rr)
@@ -324,4 +319,102 @@ func (c *Client) ReviewRequests(ctx context.Context, login string, teams bool) (
 		vars["after"] = data.Search.PageInfo.EndCursor
 	}
 	return out, nil
+}
+
+// MergedPR is one of login's pull requests that has been merged.
+type MergedPR struct {
+	ID, Repo, Title, URL, Author string
+	Number                       int
+	Labels                       []string
+	MergedBy                     string // empty if GitHub didn't say
+	MergedAt                     time.Time
+}
+
+const mergedQuery = `query($q: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 40, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        id number title url mergedAt
+        author { login }
+        mergedBy { __typename login }
+        repository { nameWithOwner }
+        labels(first: 20) { nodes { name } }
+      }
+    }
+  }
+}`
+
+// MergedPRs lists login's pull requests merged at or after since (to the
+// second; GitHub's search takes a datetime).
+func (c *Client) MergedPRs(ctx context.Context, login string, since time.Time) ([]MergedPR, error) {
+	type node struct {
+		ID       string    `json:"id"`
+		Number   int       `json:"number"`
+		Title    string    `json:"title"`
+		URL      string    `json:"url"`
+		MergedAt time.Time `json:"mergedAt"`
+		Author   *struct {
+			Login string `json:"login"`
+		} `json:"author"`
+		MergedBy *struct {
+			Typename string `json:"__typename"`
+			Login    string `json:"login"`
+		} `json:"mergedBy"`
+		Repository struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"repository"`
+		Labels struct {
+			Nodes []struct {
+				Name string `json:"name"`
+			} `json:"nodes"`
+		} `json:"labels"`
+	}
+	var out []MergedPR
+	q := fmt.Sprintf("is:pr is:merged author:%s merged:>=%s", login, since.UTC().Format("2006-01-02T15:04:05Z"))
+	vars := map[string]any{"q": q}
+	for page := 0; page < 10; page++ {
+		var data struct {
+			Search struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []node `json:"nodes"`
+			} `json:"search"`
+		}
+		if err := c.GraphQL(ctx, mergedQuery, vars, &data); err != nil {
+			return out, err
+		}
+		for _, n := range data.Search.Nodes {
+			if n.ID == "" || n.MergedAt.IsZero() {
+				continue
+			}
+			m := MergedPR{ID: n.ID, Repo: n.Repository.NameWithOwner, Number: n.Number, Title: n.Title, URL: n.URL, MergedAt: n.MergedAt}
+			if n.Author != nil {
+				m.Author = n.Author.Login
+			}
+			if n.MergedBy != nil {
+				m.MergedBy = botLogin(n.MergedBy.Typename, n.MergedBy.Login)
+			}
+			for _, l := range n.Labels.Nodes {
+				m.Labels = append(m.Labels, l.Name)
+			}
+			out = append(out, m)
+		}
+		if !data.Search.PageInfo.HasNextPage {
+			break
+		}
+		vars["after"] = data.Search.PageInfo.EndCursor
+	}
+	return out, nil
+}
+
+// botLogin adds the "[bot]" the REST API uses to a GraphQL Bot login, so
+// ignore_authors = ["*[bot]"] matches either way.
+func botLogin(typename, login string) string {
+	if typename == "Bot" && !strings.HasSuffix(login, "[bot]") {
+		return login + "[bot]"
+	}
+	return login
 }

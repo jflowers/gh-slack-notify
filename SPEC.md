@@ -19,6 +19,7 @@ Notify me in Slack when:
 | `approved` | a review on my PR is submitted with "Approve" |
 | `ready_to_merge` | one of my open PRs moves from not mergeable to mergeable (see §4.3) |
 | `review_requested` | someone requests my review on an open PR, or requests it again after I've reviewed (see §4.4) |
+| `merged` | someone else merges one of my PRs (see §4.5) |
 
 And:
 
@@ -36,8 +37,8 @@ And:
   daemon is read-only.
 - Multiple users. This is a personal tool with one GitHub account and one
   Slack workspace.
-- Notifications for CI failures, review requests, merges and so on. The
-  event model makes these easy to add later (§10).
+- Notifications for CI failures, assignments and so on. The event model
+  makes these easy to add later (§10).
 
 ## 2. Architecture
 
@@ -186,6 +187,23 @@ It's edge-triggered like `ready_to_merge`, with state in `review_requests`:
 The actor is whoever made the request, so `authors` and `ignore_authors`
 apply to the requester; `ThreadAuthor` is the PR's author.
 
+### 4.5 `merged`
+
+Each cycle, one GraphQL search finds my PRs with `is:merged
+merged:>=<since>`, where `since` is the previous poll less an hour
+(`MergedOverlap`): GitHub's search index can lag a merge by minutes, and the
+seen-event check makes the overlap free. The watermark (`merged_since`)
+only moves after a successful search, so an outage loses nothing.
+
+- The event ID is `merged:<PR node ID>`; a PR merges once.
+- The actor is whoever merged (`mergedBy`; bots get `[bot]` as in §4.4).
+  Merges I did myself are dropped like my other actions (`ignore_self`).
+  That includes auto-merge I enabled, which GitHub credits to me.
+- The first run only sets the watermark (and `merged_start`, which the
+  overlap never reaches before), unless `--backfill` covers older merges.
+- If no default or rule can ever send `merged`, the search is skipped.
+- With `thread_by_item`, the message goes under the PR's existing thread.
+
 ## 5. Configuration and rules
 
 The file is `~/.config/gh-slack-notify/config.toml` and holds no tokens. It's
@@ -202,7 +220,7 @@ dm_user = "U0123456789"          # my Slack member ID (profile → ⋯ → Copy 
 
 # Baseline that applies to every event before rules.
 [defaults]
-events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested"]
+events = ["mention", "comment", "changes_requested", "approved", "ready_to_merge", "review_requested", "merged"]
 route = ["dm"]
 ignore_authors = ["*[bot]"]      # glob on GitHub login
 
@@ -423,7 +441,7 @@ jflowers. Needs systemd 256 or later (user-scoped credentials).
 
 ## 10. Later (not v1)
 
-More event types: `ci_failed` on my PRs, `merged`,
+More event types: `ci_failed` on my PRs, `closed` (without merging),
 `assigned`, `team_mention`. Coalescing (approval followed by ready to merge
 within a minute becomes one message). Slack buttons such as "snooze this PR",
 which would need Slack interactivity and an inbound endpoint (Tailscale

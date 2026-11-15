@@ -224,3 +224,27 @@ func TestReviewRequestMessage(t *testing.T) {
 		t.Errorf("no requester: %q", text)
 	}
 }
+
+func TestMergedMessage(t *testing.T) {
+	e := event.Event{ID: "merged:x", Type: event.Merged, Repo: "o/r", Number: 9, Kind: event.PR,
+		Title: "Add X", URL: "https://github.com/o/r/pull/9", Actor: "carol"}
+	text, blocks := render.Slack(e)
+	if text != `🟣 @carol merged o/r#9 "Add X"` {
+		t.Errorf("fallback: %q", text)
+	}
+	if b := fmt.Sprint(blocks); !strings.Contains(b, "🟣 *carol* merged <https://github.com/o/r/pull/9|o/r#9> · Add X") {
+		t.Errorf("blocks: %s", b)
+	}
+	_, blocks = render.SlackDigest([]event.Event{e})
+	if b := fmt.Sprint(blocks); !strings.Contains(b, "🟣 <https://github.com/o/r/pull/9|carol merged>") {
+		t.Errorf("digest: %s", b)
+	}
+
+	e.Actor = ""
+	if text, _ := render.Slack(e); text != `🟣 o/r#9 "Add X" was merged` {
+		t.Errorf("no merger: %q", text)
+	}
+	if _, blocks := render.SlackDigest([]event.Event{e}); !strings.Contains(fmt.Sprint(blocks), "🟣 <https://github.com/o/r/pull/9|merged>") {
+		t.Errorf("digest, no merger: %s", fmt.Sprint(blocks))
+	}
+}
