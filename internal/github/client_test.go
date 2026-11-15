@@ -299,7 +299,8 @@ func TestMergedPRs(t *testing.T) {
 		   "author":{"login":"jflowers"},"mergedBy":{"__typename":"User","login":"alice"},
 		   "repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"bug"}]}},
 		  {"id":"PR_10","number":10,"title":"Queue","url":"u","mergedAt":"2026-11-13T11:00:00Z",
-		   "author":{"login":"jflowers"},"mergedBy":{"__typename":"Bot","login":"github-merge-queue"},"repository":{"nameWithOwner":"o/r"}},
+		   "author":{"login":"jflowers"},"mergedBy":{"__typename":"Bot","login":"github-merge-queue"},"repository":{"nameWithOwner":"o/r"},
+		   "timelineItems":{"nodes":[{"__typename":"AddedToMergeQueueEvent"},{"__typename":"RemovedFromMergeQueueEvent","reason":"merged"}]}},
 		  {"id":"PR_11","number":11,"title":"Ghost","url":"u","mergedAt":"2026-11-13T12:00:00Z","author":null,"mergedBy":null,"repository":{"nameWithOwner":"o/r"}},
 		  {}]}}}`)
 	}))
@@ -319,10 +320,33 @@ func TestMergedPRs(t *testing.T) {
 	if m.MergedBy != "alice" || m.Author != "jflowers" || m.Repo != "o/r" || len(m.Labels) != 1 || !m.MergedAt.Equal(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)) {
 		t.Errorf("merge: %+v", m)
 	}
-	if ms[1].MergedBy != "github-merge-queue[bot]" {
-		t.Errorf("bots need the [bot] suffix: %q", ms[1].MergedBy)
+	if ms[1].MergedBy != "github-merge-queue[bot]" || ms[1].Via != ViaMergeQueue || ms[0].Via != "" {
+		t.Errorf("bots need the [bot] suffix, and the queue should show in Via: %+v / %+v", ms[1], ms[0])
 	}
 	if ms[2].MergedBy != "" || ms[2].Author != "" {
 		t.Errorf("nulls: %+v", ms[2])
+	}
+}
+
+func TestMergedVia(t *testing.T) {
+	type ev = struct {
+		Typename string `json:"__typename"`
+		Reason   string `json:"reason"`
+	}
+	for _, c := range []struct {
+		name   string
+		events []ev
+		want   string
+	}{
+		{"clicked", nil, ""},
+		{"auto-merge", []ev{{Typename: "AutoMergeEnabledEvent"}}, ViaAutoMerge},
+		{"auto-merge turned off, then clicked", []ev{{Typename: "AutoMergeEnabledEvent"}, {Typename: "AutoMergeDisabledEvent"}}, ""},
+		{"queue merged it", []ev{{Typename: "AddedToMergeQueueEvent"}, {Typename: "RemovedFromMergeQueueEvent", Reason: "MERGED"}}, ViaMergeQueue},
+		{"still queued", []ev{{Typename: "AddedToMergeQueueEvent"}}, ViaMergeQueue},
+		{"dequeued, then clicked", []ev{{Typename: "AddedToMergeQueueEvent"}, {Typename: "RemovedFromMergeQueueEvent", Reason: "manually removed"}}, ""},
+	} {
+		if got := mergedVia(c.events); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }

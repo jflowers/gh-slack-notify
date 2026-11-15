@@ -50,6 +50,32 @@ func TestMerged(t *testing.T) {
 	if got := step(); len(got) != 0 {
 		t.Fatalf("a merge I did myself should be dropped (ignore_self): %v", got)
 	}
+
+	// …unless GitHub made it later, through auto-merge or a merge queue I
+	// turned on (and so credits to me).
+	for i, via := range []string{github.ViaAutoMerge, github.ViaMergeQueue} {
+		m := merge("PR_A"+itoa64(int64(i)), 10+i, "jflowers", h.now)
+		m.Via = via
+		h.gh.Merges = append(h.gh.Merges, m)
+		h.advance(time.Minute)
+		rep := h.cycle(Options{})
+		h.sink.take()
+		if len(rep.Outcomes) != 1 || !rep.Outcomes[0].Decision.Notify {
+			t.Fatalf("%s: a deferred merge I turned on should notify: %+v", via, rep.Outcomes)
+		}
+		if e := rep.Outcomes[0].Event; e.Actor != "" || e.MergedVia != via {
+			t.Fatalf("%s: event should read \"was merged (%s)\", not \"@me merged\": %+v", via, via, e)
+		}
+	}
+
+	// Someone else's auto-merge keeps their name.
+	m := merge("PR_5", 5, "alice", h.now)
+	m.Via = github.ViaAutoMerge
+	h.gh.Merges = append(h.gh.Merges, m)
+	h.advance(time.Minute)
+	if rep := h.cycle(Options{}); len(rep.Outcomes) != 1 || rep.Outcomes[0].Event.Actor != "alice" {
+		t.Fatalf("someone else's auto-merge: %+v", rep.Outcomes)
+	}
 }
 
 func TestMergedKeepsWatermarkOnError(t *testing.T) {

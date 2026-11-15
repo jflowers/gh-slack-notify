@@ -64,6 +64,7 @@ type Event struct {
 	ReviewState string // APPROVED, CHANGES_REQUESTED, COMMENTED for review-sourced events
 	InlineCount int    // inline comments attached to a review
 	Team        string // review_requested via a team: "org/slug"
+	MergedVia   string // merged: "auto-merge" or "merge queue" when GitHub merged it later
 	At          time.Time
 }
 

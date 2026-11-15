@@ -104,6 +104,6 @@ func MergedEvent(m github.MergedPR) event.Event {
 		Type: event.Merged, Kind: event.PR,
 		Repo: m.Repo, Number: m.Number, Title: m.Title, URL: m.URL,
 		ThreadAuthor: m.Author, Labels: m.Labels,
-		Actor: m.MergedBy, At: m.MergedAt,
+		Actor: m.MergedBy, MergedVia: m.Via, At: m.MergedAt,
 	}
 }

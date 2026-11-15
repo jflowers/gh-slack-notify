@@ -248,3 +248,25 @@ func TestMergedMessage(t *testing.T) {
 		t.Errorf("digest, no merger: %s", fmt.Sprint(blocks))
 	}
 }
+
+func TestMergedViaMessage(t *testing.T) {
+	e := event.Event{ID: "merged:x", Type: event.Merged, Repo: "o/r", Number: 9, Kind: event.PR,
+		Title: "Add X", URL: "https://github.com/o/r/pull/9", MergedVia: "auto-merge"}
+	text, blocks := render.Slack(e)
+	if text != `🟣 o/r#9 "Add X" was merged (auto-merge)` {
+		t.Errorf("fallback: %q", text)
+	}
+	if b := fmt.Sprint(blocks); !strings.Contains(b, "🟣 <https://github.com/o/r/pull/9|o/r#9> was merged (auto-merge) · Add X") {
+		t.Errorf("blocks: %s", b)
+	}
+	if _, blocks := render.SlackDigest([]event.Event{e}); !strings.Contains(fmt.Sprint(blocks), "🟣 <https://github.com/o/r/pull/9|merged (auto-merge)>") {
+		t.Errorf("digest: %s", fmt.Sprint(blocks))
+	}
+	e.Actor, e.MergedVia = "alice", "merge queue"
+	if text, _ := render.Slack(e); text != `🟣 @alice merged o/r#9 "Add X" (merge queue)` {
+		t.Errorf("someone else's: %q", text)
+	}
+	if _, blocks := render.SlackDigest([]event.Event{e}); !strings.Contains(fmt.Sprint(blocks), "🟣 <https://github.com/o/r/pull/9|alice merged (merge queue)>") {
+		t.Errorf("digest, someone else's: %s", fmt.Sprint(blocks))
+	}
+}

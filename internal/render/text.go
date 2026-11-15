@@ -28,13 +28,13 @@ func Headline(e event.Event) string {
 		return fmt.Sprintf("%s %s %q %s", Emoji[e.Type], e.Ref(), e.Title, e.Verb())
 	}
 	if e.Type == event.Merged && e.Actor == "" {
-		return fmt.Sprintf("%s %s %q was merged", Emoji[e.Type], e.Ref(), e.Title)
+		return fmt.Sprintf("%s %s %q was merged%s", Emoji[e.Type], e.Ref(), e.Title, mergedVia(e))
 	}
 	if e.Type == event.ReviewRequested && e.Actor == "" {
 		return fmt.Sprintf("%s Your review was requested on %s %q%s", Emoji[e.Type], e.Ref(), e.Title, viaTeam(e))
 	}
 	s := fmt.Sprintf("%s @%s %s %s %q", Emoji[e.Type], e.Actor, e.Verb(), e.Ref(), e.Title)
-	s += viaTeam(e)
+	s += viaTeam(e) + mergedVia(e)
 	if e.Type == event.Mention && e.ReviewState != "" { // e.g. "approved … (mentions you)"
 		s += " (mentions you)"
 	}
@@ -93,4 +93,12 @@ func viaTeam(e event.Event) string {
 		return ""
 	}
 	return " (via @" + e.Team + ")"
+}
+
+// mergedVia notes a merge GitHub made through auto-merge or a merge queue.
+func mergedVia(e event.Event) string {
+	if e.MergedVia == "" {
+		return ""
+	}
+	return " (" + e.MergedVia + ")"
 }
