@@ -603,7 +603,8 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 // run it only sets the watermark, unless a backfill floor asks for history.
 // Merges by the user themself are dropped like their other actions
 // (ignore_self), except ones GitHub made later through auto-merge or a merge
-// queue they turned on: GitHub credits those to the user, but they're news.
+// queue they turned on (GitHub credits those to the user, but they're news),
+// and all of them with [merged] include_self.
 func (e *Engine) pollMerged(ctx context.Context, tx *state.Tx, rep *Report, floor, now time.Time) []event.Event {
 	if !e.Config.MayNotify(event.Merged) {
 		return nil
@@ -647,11 +648,11 @@ func (e *Engine) pollMerged(ctx context.Context, tx *state.Tx, rep *Report, floo
 	var out []event.Event
 	for _, m := range merges {
 		ev := classify.MergedEvent(m)
-		if e.Config.IgnoreSelf() && strings.EqualFold(m.MergedBy, e.Config.GitHub.User) {
-			if m.Via == "" {
+		if strings.EqualFold(m.MergedBy, e.Config.GitHub.User) {
+			if e.Config.IgnoreSelf() && m.Via == "" && !e.Config.Merged.IncludeSelf {
 				continue
 			}
-			ev.Actor = "" // "was merged (auto-merge)", not "@me merged"
+			ev.Actor = "" // "was merged", not "@me merged"
 		}
 		out = append(out, ev)
 	}

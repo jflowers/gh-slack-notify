@@ -36,6 +36,9 @@ ignore_authors = ["*[bot]"]   # globs: only * and ? are special; case-insensitiv
 [review_requested]
 include_teams = false         # also requests to teams you're in (CODEOWNERS); needs read:org
 
+[merged]
+include_self = false          # also merges GitHub credits to you (yours, or agents using your account)
+
 [ready_to_merge]
 require_approval = true       # reviewDecision must be APPROVED
 require_checks = true         # check rollup must be SUCCESS (no checks counts as success)

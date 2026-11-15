@@ -202,6 +202,9 @@ only moves after a successful search, so an outage loses nothing.
   merge queue I added the PR to. GitHub credits those to me as `mergedBy`,
   but they happen after I've moved on, so they're news. They show as
   "o/r#9 … was merged (auto-merge)" or "(merge queue)".
+- `[merged] include_self = true` keeps every merge of my PRs, including
+  ones I (or an agent or script using my account) clicked. GitHub can't tell
+  those apart, so it's all or nothing. They show as "o/r#9 … was merged".
 - How it merged comes from the PR's last auto-merge and merge-queue timeline
   events: `AutoMergeEnabledEvent` still in effect → auto-merge;
   `AddedToMergeQueueEvent`, or `RemovedFromMergeQueueEvent` with reason

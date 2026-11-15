@@ -108,7 +108,7 @@ ignore_self = false
 		t.Fatalf("with ignore_self = false, my own merge counts: %+v", rep.Outcomes)
 	}
 	e := rep.Outcomes[0].Event
-	if e.Type != event.Merged || e.Actor != "jflowers" || e.ThreadAuthor != "jflowers" || e.Kind != event.PR || e.Ref() != "o/r#1" {
+	if e.Type != event.Merged || e.Actor != "" || e.ThreadAuthor != "jflowers" || e.Kind != event.PR || e.Ref() != "o/r#1" {
 		t.Fatalf("event: %+v", e)
 	}
 }
@@ -139,3 +139,26 @@ func TestMergedBackfill(t *testing.T) {
 }
 
 func last(ts []time.Time) time.Time { return ts[len(ts)-1] }
+
+func TestMergedIncludeSelf(t *testing.T) {
+	h := newHarness(t, baseCfg+`
+[merged]
+include_self = true
+`)
+	h.cycle(Options{})
+	h.gh.Merges = []github.MergedPR{merge("PR_1", 1, "JFlowers", h.now), merge("PR_2", 2, "alice", h.now)}
+	h.advance(time.Minute)
+	rep := h.cycle(Options{})
+	if len(rep.Outcomes) != 2 {
+		t.Fatalf("include_self should keep merges credited to me: %+v", rep.Outcomes)
+	}
+	for _, o := range rep.Outcomes {
+		want := "alice"
+		if o.Event.Number == 1 {
+			want = "" // "was merged", not "@me merged"
+		}
+		if o.Event.Actor != want || !o.Decision.Notify {
+			t.Errorf("%s: actor %q, want %q; notify %v", o.Event.Ref(), o.Event.Actor, want, o.Decision.Notify)
+		}
+	}
+}
