@@ -60,7 +60,7 @@ func TestValidation(t *testing.T) {
 	cases := map[string]string{
 		"missing user":    `[defaults]` + "\n" + `route = ["dm"]`,
 		"unknown key":     "[github]\nuser = \"me\"\ntypo = 1\n",
-		"bad event":       "[github]\nuser = \"me\"\n[defaults]\nevents = [\"merged\"]\n",
+		"bad event":       "[github]\nuser = \"me\"\n[defaults]\nevents = [\"closed\"]\n",
 		"bad route":       "[github]\nuser = \"me\"\n[defaults]\nroute = [\"general\"]\n",
 		"bad dm user":     "[github]\nuser = \"me\"\n[slack]\ndm_user = \"jay\"\n",
 		"empty then":      "[github]\nuser = \"me\"\n[[rule]]\n[rule.match]\norgs = [\"x\"]\n",

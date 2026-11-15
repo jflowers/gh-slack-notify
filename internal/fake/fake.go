@@ -22,12 +22,14 @@ type Thread struct {
 
 // GitHub implements engine.GitHub over in-memory threads.
 type GitHub struct {
-	mu         sync.Mutex
-	Threads    map[string]*Thread // key "owner/name#N"
-	PRs        []github.PR
-	ReviewReqs []github.ReviewRequest // open review requests for the user
-	Errs       map[string]error       // key → error returned by Issue()
-	Calls      int
+	mu          sync.Mutex
+	Threads     map[string]*Thread // key "owner/name#N"
+	PRs         []github.PR
+	ReviewReqs  []github.ReviewRequest // open review requests for the user
+	Merges      []github.MergedPR      // the user's merged PRs
+	MergedSince []time.Time            // the since of each MergedPRs call
+	Errs        map[string]error       // key → error returned by Issue()
+	Calls       int
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -162,4 +164,20 @@ func (g *GitHub) ReviewRequests(_ context.Context, _ string, _ bool) ([]github.R
 		return nil, err
 	}
 	return append([]github.ReviewRequest(nil), g.ReviewReqs...), nil
+}
+
+func (g *GitHub) MergedPRs(_ context.Context, _ string, since time.Time) ([]github.MergedPR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.MergedSince = append(g.MergedSince, since)
+	if err := g.Errs["merged"]; err != nil {
+		return nil, err
+	}
+	var out []github.MergedPR
+	for _, m := range g.Merges {
+		if !m.MergedAt.Before(since) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }

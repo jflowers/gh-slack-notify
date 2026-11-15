@@ -284,3 +284,45 @@ func TestReviewRequests(t *testing.T) {
 		t.Errorf("teams: q=%q %+v", queries[1], rrs[0])
 	}
 }
+
+func TestMergedPRs(t *testing.T) {
+	var q string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.Unmarshal(b, &req)
+		q = req.Variables["q"].(string)
+		fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+		  {"id":"PR_9","number":9,"title":"Add X","url":"https://github.com/o/r/pull/9","mergedAt":"2026-11-13T10:00:00Z",
+		   "author":{"login":"jflowers"},"mergedBy":{"__typename":"User","login":"alice"},
+		   "repository":{"nameWithOwner":"o/r"},"labels":{"nodes":[{"name":"bug"}]}},
+		  {"id":"PR_10","number":10,"title":"Queue","url":"u","mergedAt":"2026-11-13T11:00:00Z",
+		   "author":{"login":"jflowers"},"mergedBy":{"__typename":"Bot","login":"github-merge-queue"},"repository":{"nameWithOwner":"o/r"}},
+		  {"id":"PR_11","number":11,"title":"Ghost","url":"u","mergedAt":"2026-11-13T12:00:00Z","author":null,"mergedBy":null,"repository":{"nameWithOwner":"o/r"}},
+		  {}]}}}`)
+	}))
+	defer srv.Close()
+	since := time.Date(2026, 11, 13, 9, 30, 0, 0, time.FixedZone("EST", -5*3600))
+	ms, err := New(srv.URL, "t").MergedPRs(context.Background(), "jflowers", since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q != "is:pr is:merged author:jflowers merged:>=2026-11-13T14:30:00Z" {
+		t.Errorf("query: %q", q)
+	}
+	if len(ms) != 3 {
+		t.Fatalf("got %d", len(ms))
+	}
+	m := ms[0]
+	if m.MergedBy != "alice" || m.Author != "jflowers" || m.Repo != "o/r" || len(m.Labels) != 1 || !m.MergedAt.Equal(time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("merge: %+v", m)
+	}
+	if ms[1].MergedBy != "github-merge-queue[bot]" {
+		t.Errorf("bots need the [bot] suffix: %q", ms[1].MergedBy)
+	}
+	if ms[2].MergedBy != "" || ms[2].Author != "" {
+		t.Errorf("nulls: %+v", ms[2])
+	}
+}

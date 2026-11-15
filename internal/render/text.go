@@ -19,12 +19,16 @@ var Emoji = map[event.Type]string{
 	event.Approved:         "✅",
 	event.ReadyToMerge:     "🚀",
 	event.ReviewRequested:  "👀",
+	event.Merged:           "🟣",
 }
 
 // Headline is the one-line summary of an event.
 func Headline(e event.Event) string {
 	if e.Type == event.ReadyToMerge {
 		return fmt.Sprintf("%s %s %q %s", Emoji[e.Type], e.Ref(), e.Title, e.Verb())
+	}
+	if e.Type == event.Merged && e.Actor == "" {
+		return fmt.Sprintf("%s %s %q was merged", Emoji[e.Type], e.Ref(), e.Title)
 	}
 	if e.Type == event.ReviewRequested && e.Actor == "" {
 		return fmt.Sprintf("%s Your review was requested on %s %q%s", Emoji[e.Type], e.Ref(), e.Title, viaTeam(e))

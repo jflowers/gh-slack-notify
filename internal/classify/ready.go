@@ -95,3 +95,15 @@ func ReviewRequestEvent(rr github.ReviewRequest, at time.Time) event.Event {
 		Actor: rr.Requester, Team: rr.Team, At: at,
 	}
 }
+
+// MergedEvent is the merged event for one of the user's PRs. A PR merges
+// once, so its node ID is the whole key.
+func MergedEvent(m github.MergedPR) event.Event {
+	return event.Event{
+		ID:   "merged:" + m.ID,
+		Type: event.Merged, Kind: event.PR,
+		Repo: m.Repo, Number: m.Number, Title: m.Title, URL: m.URL,
+		ThreadAuthor: m.Author, Labels: m.Labels,
+		Actor: m.MergedBy, At: m.MergedAt,
+	}
+}
