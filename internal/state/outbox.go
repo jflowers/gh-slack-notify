@@ -39,6 +39,13 @@ var migrations = []string{
 	   requested_at TEXT NOT NULL,
 	   seen_at      TEXT NOT NULL
 	 );`,
+	// 4: when each of my open PRs last nudged the maintainers.
+	`CREATE TABLE IF NOT EXISTS pr_nudges (
+	   node_id   TEXT PRIMARY KEY,
+	   ref       TEXT NOT NULL,
+	   nudged_at TEXT NOT NULL,
+	   seen_at   TEXT NOT NULL
+	 );`,
 }
 
 func migrate(db *sql.DB) error {

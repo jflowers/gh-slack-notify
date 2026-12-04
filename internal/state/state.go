@@ -253,6 +253,35 @@ func (t *Tx) PrunePRs(cycleStart time.Time) error {
 	return err
 }
 
+// LastNudge returns when a PR last nudged the maintainers, if ever.
+func (t *Tx) LastNudge(nodeID string) (known bool, at time.Time, err error) {
+	var v string
+	err = t.tx.QueryRow(`SELECT nudged_at FROM pr_nudges WHERE node_id = ?`, nodeID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	at, err = parseTime(v)
+	return true, at, err
+}
+
+// SetNudge records a PR's last nudge time and that it was seen now.
+func (t *Tx) SetNudge(nodeID, ref string, nudgedAt, now time.Time) error {
+	_, err := t.tx.Exec(`INSERT INTO pr_nudges(node_id, ref, nudged_at, seen_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(node_id) DO UPDATE SET ref = excluded.ref, nudged_at = excluded.nudged_at, seen_at = excluded.seen_at`,
+		nodeID, ref, fmtTime(nudgedAt), fmtTime(now))
+	return err
+}
+
+// PruneNudges drops PRs not seen since cycleStart (closed or merged). Call
+// it only after a successful fetch of the open PRs.
+func (t *Tx) PruneNudges(cycleStart time.Time) error {
+	_, err := t.tx.Exec(`DELETE FROM pr_nudges WHERE seen_at < ?`, fmtTime(cycleStart))
+	return err
+}
+
 // ReviewRequest returns what's known about an open review request on a PR.
 func (t *Tx) ReviewRequest(nodeID string) (known bool, requestedAt time.Time, err error) {
 	var v string

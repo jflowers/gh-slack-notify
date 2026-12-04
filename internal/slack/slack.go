@@ -47,6 +47,10 @@ var permanent = map[string]bool{
 	"invalid_blocks": true, "invalid_blocks_format": true, "msg_too_long": true,
 	"no_text": true, "restricted_action": true, "too_many_attachments": true,
 	"messages_tab_disabled": true, "dm_user_not_configured": true,
+	// incoming webhooks
+	"no_service": true, "invalid_token": true, "channel_is_archived": true, "action_prohibited": true,
+	"posting_to_general_channel_denied": true, "invalid_payload": true, "not_a_webhook_url": true,
+	"webhook_not_configured": true, "http_403": true, "http_404": true, "http_410": true,
 }
 
 // auth codes mean the token itself is unusable; nothing will work until a human fixes it.

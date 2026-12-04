@@ -99,3 +99,75 @@ func TestGlob(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedsMaintainerConfig(t *testing.T) {
+	c, err := Parse("[github]\nuser = \"jflowers\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range c.Defaults.Events {
+		if e == event.NeedsMaintainer {
+			t.Fatal("needs_maintainer must not be on by default")
+		}
+	}
+	if c.Maintainer.RemindAfter.Duration != 24*time.Hour || c.Maintainer.Ping() != "@maintainers" {
+		t.Fatalf("defaults: %+v %q", c.Maintainer, c.Maintainer.Ping())
+	}
+	c, err = Parse(`[github]
+user = "jflowers"
+[needs_maintainer]
+mention_group = "S0123ABCD"
+mention_name = "@fullsend-maintainers"
+remind_after = "0s"
+[[rule]]
+[rule.match]
+events = ["needs_maintainer"]
+[rule.then]
+notify = true
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Maintainer.Ping(); got != "<!subteam^S0123ABCD|@fullsend-maintainers>" {
+		t.Fatalf("ping = %q", got)
+	}
+	if c.Maintainer.RemindAfter.Duration != 0 || !c.MayNotify(event.NeedsMaintainer) {
+		t.Fatalf("remind_after 0 kept, rule enables it: %+v", c.Maintainer)
+	}
+	for _, bad := range []string{`mention_group = "fullsend"`, `mention_name = "a b"`, `remind_after = "-1h"`} {
+		if _, err := Parse("[github]\nuser = \"jflowers\"\n[needs_maintainer]\n" + bad + "\n"); err == nil {
+			t.Errorf("%s should be rejected", bad)
+		}
+	}
+}
+
+func TestWebhookRoutesAndAuthor(t *testing.T) {
+	c, err := Parse(`[github]
+user = "jflowers"
+[needs_maintainer]
+author_slack_id = "W0JAYFLOW1"
+[[rule]]
+[rule.match]
+events = ["needs_maintainer"]
+[rule.then]
+notify = true
+route = ["webhook:fullsend", "dm"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.WebhookNames(); len(got) != 1 || got[0] != "fullsend" {
+		t.Errorf("WebhookNames = %v", got)
+	}
+	if c.Maintainer.AuthorPing() != "<@W0JAYFLOW1>" {
+		t.Errorf("AuthorPing = %q", c.Maintainer.AuthorPing())
+	}
+	for _, bad := range []string{`route = ["webhook:"]`, `route = ["webhook:Bad Name"]`, `route = ["hook:x"]`} {
+		if _, err := Parse("[github]\nuser = \"jflowers\"\n[defaults]\n" + bad + "\n"); err == nil {
+			t.Errorf("%s should be rejected", bad)
+		}
+	}
+	if _, err := Parse("[github]\nuser = \"jflowers\"\n[needs_maintainer]\nauthor_slack_id = \"jflowers\"\n"); err == nil {
+		t.Error("author_slack_id must be a member ID")
+	}
+}
