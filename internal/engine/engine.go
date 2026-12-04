@@ -559,7 +559,10 @@ func (e *Engine) pollReviewRequests(ctx context.Context, tx *state.Tx, rep *Repo
 // ready the first time the notifier ever runs.
 func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quietFirstSight bool, now time.Time) []event.Event {
 	rr := e.readyRules()
-	prs, err := e.GitHub.MyOpenPRs(ctx, e.Config.GitHub.User, func(p github.PR) bool { return classify.NeedsDetail(p, rr) })
+	nudge := e.Config.MayNotify(event.NeedsMaintainer)
+	prs, err := e.GitHub.MyOpenPRs(ctx, e.Config.GitHub.User, func(p github.PR) bool {
+		return classify.NeedsDetail(p, rr) || (nudge && classify.MaybeAwaitingMaintainer(p))
+	})
 	if err != nil {
 		rep.Warnings = append(rep.Warnings, "open PRs: "+err.Error())
 		rep.Errors = append(rep.Errors, err)
@@ -593,6 +596,73 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 		}
 	}
 	if err := tx.PrunePRs(now); err != nil {
+		rep.Warnings = append(rep.Warnings, err.Error())
+	}
+	if nudge {
+		out = append(out, e.nudgeMaintainers(tx, rep, prs, quietFirstSight, now)...)
+	}
+	return out
+}
+
+// nudgeMaintainers emits needs_maintainer for each of prs that waits only on
+// an approval, at most once per [needs_maintainer] remind_after (once ever
+// when that is 0). PRs already waiting the first time the feature runs (not
+// just the notifier: it can be turned on later) are recorded without a
+// nudge, so enabling it doesn't ping a channel about every old PR at once;
+// they get the reminder after remind_after instead. A nudge that falls in
+// its quiet hours waits for them to end, rather than joining the digest
+// (digests mention no one, and the nudge would then remind at night too).
+func (e *Engine) nudgeMaintainers(tx *state.Tx, rep *Report, prs []github.PR, quietFirstSight bool, now time.Time) []event.Event {
+	const initKey = "needs_maintainer_initialized"
+	if v, err := tx.Get(initKey); err != nil {
+		rep.Warnings = append(rep.Warnings, "needs_maintainer: "+err.Error())
+		return nil
+	} else if v == "" {
+		quietFirstSight = true
+		if err := tx.Set(initKey, now.UTC().Format(time.RFC3339)); err != nil {
+			rep.Warnings = append(rep.Warnings, err.Error())
+		}
+	}
+	rr := e.readyRules()
+	remind := e.Config.Maintainer.RemindAfter.Duration
+	var out []event.Event
+	for _, pr := range prs {
+		ref := pr.Repo + "#" + strconv.Itoa(pr.Number)
+		known, last, err := tx.LastNudge(pr.ID)
+		if err != nil {
+			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
+			continue
+		}
+		r, why := classify.AwaitingMaintainer(pr, rr)
+		due := !known || (remind > 0 && now.Sub(last) >= remind)
+		switch {
+		case r == classify.Ready && due && !(quietFirstSight && !known):
+			ev := classify.NeedsMaintainerEvent(pr, e.Config.GitHub.User, e.Config.Maintainer.Ping(), e.Config.Maintainer.AuthorPing(), now)
+			if q := rules.Evaluate(e.Config, ev).Quiet; !q.Off() {
+				if quiet, end := q.Window(now); quiet {
+					// Not now: a held nudge would land in a digest, unpinged.
+					// Record nothing, so the first poll after end sends it.
+					e.log().Debug("nudge deferred by quiet hours", "pr", ref, "until", end)
+					if !known {
+						continue
+					}
+					break
+				}
+			}
+			out = append(out, ev)
+			last = now
+		case r == classify.Ready && !known: // first run: remember, stay quiet
+			last = now
+		case !known:
+			continue // never nudged: nothing to remember
+		default:
+			e.log().Debug("not nudging", "pr", ref, "why", why, "due", due)
+		}
+		if err := tx.SetNudge(pr.ID, ref, last, now); err != nil {
+			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
+		}
+	}
+	if err := tx.PruneNudges(now); err != nil {
 		rep.Warnings = append(rep.Warnings, err.Error())
 	}
 	return out

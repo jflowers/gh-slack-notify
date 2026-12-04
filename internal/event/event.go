@@ -18,6 +18,7 @@ const (
 	ReadyToMerge     Type = "ready_to_merge"
 	ReviewRequested  Type = "review_requested"
 	Merged           Type = "merged"
+	NeedsMaintainer  Type = "needs_maintainer"
 )
 
 // AllTypes lists every event type in priority order (highest first). The
@@ -25,9 +26,18 @@ const (
 // ready_to_merge, review_requested and merged come from their own sources.
 var AllTypes = []Type{Mention, ChangesRequested, Approved, Comment, ReadyToMerge, ReviewRequested, Merged}
 
+// OptInTypes are valid but never on by default: needs_maintainer pings other
+// people in a channel, so it is only sent where config names it.
+var OptInTypes = []Type{NeedsMaintainer}
+
 // Valid reports whether t is a known event type.
 func Valid(t Type) bool {
 	for _, a := range AllTypes {
+		if a == t {
+			return true
+		}
+	}
+	for _, a := range OptInTypes {
 		if a == t {
 			return true
 		}
@@ -65,6 +75,8 @@ type Event struct {
 	InlineCount int    // inline comments attached to a review
 	Team        string // review_requested via a team: "org/slug"
 	MergedVia   string // merged: "auto-merge" or "merge queue" when GitHub merged it later
+	Ping        string // needs_maintainer: Slack mention markup for who to ask, from config
+	AuthorPing  string // needs_maintainer: Slack mention markup for me, from config
 	At          time.Time
 }
 
@@ -84,6 +96,8 @@ func (e Event) Verb() string {
 	switch {
 	case e.Type == ReadyToMerge:
 		return "is ready to merge"
+	case e.Type == NeedsMaintainer:
+		return "needs a maintainer's approval"
 	case e.Type == ReviewRequested:
 		return "requested your review on"
 	case e.Type == Merged:

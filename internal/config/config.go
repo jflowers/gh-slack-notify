@@ -24,6 +24,7 @@ type Config struct {
 	Health       Health       `toml:"health"`
 	ReviewReq    ReviewReq    `toml:"review_requested"`
 	Merged       Merged       `toml:"merged"`
+	Maintainer   Maintainer   `toml:"needs_maintainer"`
 	Rules        []Rule       `toml:"rule"`
 }
 
@@ -41,6 +42,41 @@ type Merged struct {
 	// merge, or an agent or script using your account did). Off by default:
 	// ignore_self drops them, except auto-merge and merge-queue merges.
 	IncludeSelf bool `toml:"include_self"`
+}
+
+// Maintainer tunes needs_maintainer events: the nudge asking maintainers to
+// approve one of my PRs that waits on nothing else.
+type Maintainer struct {
+	// MentionGroup is the Slack user group ID (S…) to ping, e.g. the ID of
+	// @fullsend-maintainers. Without it the message names MentionName but
+	// pings nobody.
+	MentionGroup string `toml:"mention_group"`
+	// MentionName is the group's handle without the @, shown as the
+	// mention's label and in plain-text fallbacks (default "maintainers").
+	MentionName string `toml:"mention_name"`
+	// AuthorSlackID is my member ID in the workspace the nudge goes to
+	// (U… or W…). The nudge mentions me, so I'm notified and follow any
+	// thread the maintainers start under it.
+	AuthorSlackID string `toml:"author_slack_id"`
+	// RemindAfter is the least time between two nudges for the same PR,
+	// even if it leaves and re-enters the waiting state (default 24h).
+	RemindAfter Duration `toml:"remind_after"`
+}
+
+// Ping is the Slack markup that mentions the maintainers.
+func (m Maintainer) Ping() string {
+	if m.MentionGroup == "" {
+		return "@" + m.MentionName
+	}
+	return "<!subteam^" + m.MentionGroup + "|@" + m.MentionName + ">"
+}
+
+// AuthorPing is the Slack markup that mentions me in a nudge, or "".
+func (m Maintainer) AuthorPing() string {
+	if m.AuthorSlackID == "" {
+		return ""
+	}
+	return "<@" + m.AuthorSlackID + ">"
 }
 
 // Health is how the daemon reports on itself.
@@ -180,6 +216,13 @@ func Parse(text string) (*Config, error) {
 	if c.GitHub.PollInterval.Duration == 0 {
 		c.GitHub.PollInterval.Duration = 60 * time.Second
 	}
+	if c.Maintainer.MentionName == "" {
+		c.Maintainer.MentionName = "maintainers"
+	}
+	c.Maintainer.MentionName = strings.TrimPrefix(c.Maintainer.MentionName, "@")
+	if !md.IsDefined("needs_maintainer", "remind_after") {
+		c.Maintainer.RemindAfter.Duration = 24 * time.Hour
+	}
 	if c.GitHub.APIURL == "" {
 		c.GitHub.APIURL = "https://api.github.com"
 	}
@@ -195,6 +238,9 @@ var (
 	slackUser = regexp.MustCompile(`^[UW][A-Z0-9]{6,}$`)
 	channelID = regexp.MustCompile(`^[CGD][A-Z0-9]{6,}$`)
 	channelNm = regexp.MustCompile(`^#[a-z0-9][a-z0-9_-]{0,79}$`)
+	webhookRt = regexp.MustCompile(`^webhook:[a-z0-9][a-z0-9-]{0,40}$`)
+	groupID   = regexp.MustCompile(`^S[A-Z0-9]{6,}$`)
+	groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
 )
 
 func (c *Config) validate() error {
@@ -215,6 +261,18 @@ func (c *Config) validate() error {
 	if c.Slack.DMUser != "" && !slackUser.MatchString(c.Slack.DMUser) {
 		add("slack.dm_user %q is not a Slack member ID (like U0123456789)", c.Slack.DMUser)
 	}
+	if g := c.Maintainer.MentionGroup; g != "" && !groupID.MatchString(g) {
+		add("needs_maintainer.mention_group %q is not a Slack user group ID (like S0123ABCD)", g)
+	}
+	if u := c.Maintainer.AuthorSlackID; u != "" && !slackUser.MatchString(u) {
+		add("needs_maintainer.author_slack_id %q is not a Slack member ID (like U0123456789)", u)
+	}
+	if !groupName.MatchString(c.Maintainer.MentionName) {
+		add("needs_maintainer.mention_name %q is not a Slack handle", c.Maintainer.MentionName)
+	}
+	if c.Maintainer.RemindAfter.Duration < 0 {
+		add("needs_maintainer.remind_after must not be negative")
+	}
 	checkEvents := func(where string, ts []event.Type) {
 		for _, t := range ts {
 			if !event.Valid(t) {
@@ -224,8 +282,8 @@ func (c *Config) validate() error {
 	}
 	checkRoute := func(where string, rs []string) {
 		for _, r := range rs {
-			if r != "dm" && !channelNm.MatchString(r) && !channelID.MatchString(r) {
-				add(`%s: route %q must be "dm", "#channel-name" or a channel ID`, where, r)
+			if r != "dm" && !channelNm.MatchString(r) && !channelID.MatchString(r) && !webhookRt.MatchString(r) {
+				add(`%s: route %q must be "dm", "#channel-name", a channel ID or "webhook:<name>"`, where, r)
 			}
 		}
 	}
@@ -304,6 +362,17 @@ func (c *Config) MayNotify(t event.Type) bool {
 		}
 	}
 	return false
+}
+
+// WebhookNames lists the names of every "webhook:<name>" route, sorted.
+func (c *Config) WebhookNames() []string {
+	var out []string
+	for _, r := range c.ChannelRoutes() {
+		if strings.HasPrefix(r, "webhook:") {
+			out = append(out, strings.TrimPrefix(r, "webhook:"))
+		}
+	}
+	return out
 }
 
 // UsesDM reports whether any default or rule routes to the DM.

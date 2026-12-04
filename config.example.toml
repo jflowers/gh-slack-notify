@@ -43,6 +43,14 @@ include_self = false          # also merges GitHub credits to you (yours, or age
 require_approval = true       # reviewDecision must be APPROVED
 require_checks = true         # check rollup must be SUCCESS (no checks counts as success)
 
+# Nudge maintainers, in a channel, when one of my PRs is green, mergeable
+# and waiting only on an approval. Off unless a rule turns it on (below).
+[needs_maintainer]
+# mention_group = "S0123ABCD"          # Slack user group ID to ping (Slack: People → User groups → ⋯ → Copy group ID)
+mention_name = "fullsend-maintainers"  # its handle, for the label and fallbacks
+# author_slack_id = "U0123456789"      # YOUR member ID in that workspace, so you're pinged and follow the thread
+remind_after = "24h"                   # at most one nudge per PR this often; "0s" = only ever once
+
 # Rules run top to bottom. Every matching rule applies, and for each field the
 # LAST matching rule wins, so put broad rules first and narrow ones after.
 
@@ -52,6 +60,16 @@ require_checks = true         # check rollup must be SUCCESS (no checks counts a
 # events = ["mention"]
 # [rule.then]
 # quiet_hours = {}
+
+# [[rule]]
+# name = "fullsend: ask the maintainers to approve my PRs"
+# [rule.match]
+# orgs = ["fullsend-ai"]
+# events = ["needs_maintainer"]
+# [rule.then]
+# notify = true
+# route = ["webhook:fullsend"]        # an incoming webhook (work workspace); see README "Webhook routes"
+# quiet_hours = {}                    # or keep quiet hours so nobody is pinged at night
 
 [[rule]]
 name = "complytime goes to its channel"

@@ -26,6 +26,7 @@ import (
 
 	"github.com/jflowers/gh-slack-notify/internal/config"
 	"github.com/jflowers/gh-slack-notify/internal/engine"
+	"github.com/jflowers/gh-slack-notify/internal/event"
 	"github.com/jflowers/gh-slack-notify/internal/github"
 	"github.com/jflowers/gh-slack-notify/internal/health"
 	"github.com/jflowers/gh-slack-notify/internal/render"
@@ -243,6 +244,42 @@ func slackToken(g globals) (token, source string, err error) {
 	return t, src, nil
 }
 
+// webhookSecret is the credential name of a webhook route's URL.
+func webhookSecret(name string) string { return "webhook-" + name }
+
+// webhookEnv is the environment variable that can hold a webhook's URL.
+func webhookEnv(name string) string {
+	return "SLACK_WEBHOOK_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// webhookURL resolves one webhook route's URL and says where it came from.
+func webhookURL(name string) (url, source string, err error) {
+	u, src, err := resolveToken(webhookSecret(name), "", webhookEnv(name))
+	if err != nil {
+		return "", "", err
+	}
+	if u == "" {
+		return "", "", fmt.Errorf("no URL for route webhook:%s: store it with `"+keychainHint+"`, or set $%s", name, webhookSecret(name), webhookEnv(name))
+	}
+	if !slack.ValidWebhookURL(u) {
+		return "", "", fmt.Errorf("the secret for route webhook:%s (from %s) is not a https://hooks.slack.com/ URL", name, src)
+	}
+	return u, src, nil
+}
+
+// webhookURLs resolves every webhook route the config uses.
+func webhookURLs(cfg *config.Config) (map[string]string, error) {
+	out := map[string]string{}
+	for _, name := range cfg.WebhookNames() {
+		u, _, err := webhookURL(name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = u
+	}
+	return out, nil
+}
+
 // newSink builds the Slack sink and teaches the engine Slack's error kinds.
 func newSink(g globals, e *engine.Engine) (*slack.Sink, error) {
 	if e.Config.UsesDM() && e.Config.Slack.DMUser == "" {
@@ -252,7 +289,11 @@ func newSink(g globals, e *engine.Engine) (*slack.Sink, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &slack.Sink{Client: slack.New(tok), DMUser: e.Config.Slack.DMUser}
+	hooks, err := webhookURLs(e.Config)
+	if err != nil {
+		return nil, err
+	}
+	s := &slack.Sink{Client: slack.New(tok), DMUser: e.Config.Slack.DMUser, Webhooks: hooks}
 	e.Sink = s
 	e.Errors = engine.DeliveryErrors{Permanent: slack.IsPermanent, RetryAfter: slack.RetryAfter}
 	return s, nil
@@ -434,17 +475,26 @@ func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) 
 	case 1:
 		route = args[0]
 	default:
-		return errors.New("usage: test-slack [dm | #channel | channel-id]")
+		return errors.New("usage: test-slack [dm | #channel | channel-id | webhook:name]")
 	}
 	cfg, err := config.Load(configPath(g))
 	if err != nil {
 		return fmt.Errorf("config %s: %w", configPath(g), err)
 	}
-	tok, _, err := slackToken(g)
-	if err != nil {
-		return err
+	s := &slack.Sink{Client: slack.New(""), DMUser: cfg.Slack.DMUser, Webhooks: map[string]string{}}
+	if name := slack.WebhookName(route); name != "" {
+		u, _, err := webhookURL(name) // a webhook needs no bot token
+		if err != nil {
+			return err
+		}
+		s.Webhooks[name] = u
+	} else {
+		tok, _, err := slackToken(g)
+		if err != nil {
+			return err
+		}
+		s.Client = slack.New(tok)
 	}
-	s := &slack.Sink{Client: slack.New(tok), DMUser: cfg.Slack.DMUser}
 	p, err := s.Test(ctx, route, "👋 gh-slack-notify test message for route `"+route+"`")
 	if err != nil {
 		return errors.New(slack.Describe(err))
@@ -509,6 +559,15 @@ func cmdExplain(ctx context.Context, g globals, args []string, out io.Writer) er
 			fmt.Fprintf(out, "    on becoming ready → send to %s\n", strings.Join(d.Route, ", "))
 		} else {
 			fmt.Fprintf(out, "    on becoming ready ✗ muted: %s\n", d.Reason)
+		}
+	}
+	if ex.Awaiting != nil {
+		fmt.Fprintf(out, "needs_maintainer: %s (%s)\n", ex.Awaiting.State, ex.Awaiting.Why)
+		d := ex.Awaiting.Outcome.Decision
+		if d.Notify {
+			fmt.Fprintf(out, "    when waiting → nudge %s\n", strings.Join(d.Route, ", "))
+		} else {
+			fmt.Fprintf(out, "    when waiting ✗ muted: %s\n", d.Reason)
 		}
 	}
 	return nil
@@ -624,9 +683,34 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 					ok("DM with %s is open (%s)", cfg.Slack.DMUser, ch)
 				}
 			}
-			if chans := cfg.ChannelRoutes(); len(chans) > 0 {
+			var chans []string
+			for _, r := range cfg.ChannelRoutes() {
+				if !strings.HasPrefix(r, slack.WebhookPrefix) {
+					chans = append(chans, r)
+				}
+			}
+			if len(chans) > 0 {
 				warn("channel routes %s aren't verified; try 'test-slack <route>' for each", strings.Join(chans, ", "))
 			}
+		}
+	}
+
+	for _, name := range cfg.WebhookNames() {
+		if _, src, err := webhookURL(name); err != nil {
+			fail("%v", err)
+		} else {
+			ok("route webhook:%s has its URL from %s (not posted to; try 'test-slack webhook:%s')", name, src, name)
+		}
+	}
+	if cfg.MayNotify(event.NeedsMaintainer) {
+		m := cfg.Maintainer
+		if m.MentionGroup == "" {
+			warn("needs_maintainer.mention_group is not set: nudges name @%s but ping nobody", m.MentionName)
+		} else {
+			ok("nudges ping @%s (%s)", m.MentionName, m.MentionGroup)
+		}
+		if m.AuthorSlackID == "" {
+			warn("needs_maintainer.author_slack_id is not set: nudges don't mention you")
 		}
 	}
 

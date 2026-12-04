@@ -18,6 +18,7 @@ Notify me in Slack when:
 | `changes_requested` | a review on my PR is submitted with "Request changes" |
 | `approved` | a review on my PR is submitted with "Approve" |
 | `ready_to_merge` | one of my open PRs moves from not mergeable to mergeable (see §4.3) |
+| `needs_maintainer` | one of my open PRs waits only on an approval; opt-in, nudges maintainers (see §4.3a) |
 | `review_requested` | someone requests my review on an open PR, or requests it again after I've reviewed (see §4.4) |
 | `merged` | someone else merges one of my PRs, or auto-merge or a merge queue I turned on does (see §4.5) |
 
@@ -160,6 +161,55 @@ require_checks   = true      # statusCheckRollup must be SUCCESS (no checks coun
 
 `mergeStateStatus` can be `UNKNOWN` right after a push. Treat that as "no
 change" and look again next cycle.
+
+### 4.3a `needs_maintainer`
+
+Opt-in: it isn't in the default `defaults.events`, because it pings other
+people. A rule turns it on and routes it to a channel. It fires when one of
+my open PRs waits only on an approval:
+
+- not a draft, not approved, no change requests, no unresolved review
+  threads (from anyone, bots included: repos like fullsend-ai/fullsend
+  require them resolved, and GitHub reports that block as `BLOCKED` just
+  like a missing review),
+- `mergeable == MERGEABLE` and checks `SUCCESS` (or none), and
+- `reviewDecision == REVIEW_REQUIRED` with `mergeStateStatus == BLOCKED`
+  (branch protection wants a review), or `reviewDecision` null with
+  `mergeStateStatus == CLEAN` while `[ready_to_merge] require_approval` is on.
+
+The message is picked from a set of playful templates (stable per event)
+and mentions `<!subteam^mention_group|@mention_name>`; the fallback text
+carries the mention too, so the group is notified. A PR is nudged at most
+once per `remind_after` (default 24h; `0s` means once ever), whether it
+stays waiting or drops out and comes back after a push. State is in
+`pr_nudges`. PRs already waiting the first time the feature runs (even on a
+notifier that has run for months) are recorded without a nudge; they get
+a reminder after `remind_after` if still waiting.
+
+Nudges never go into a quiet-hours digest: a digest mentions no one, and a
+nudge held overnight would set its next reminder at night as well. While
+the event's quiet hours (after rules) are in force, a due nudge is simply
+not sent and nothing is recorded, so the first poll after they end sends
+it as a normal message, pings included. Reminders that come due at night
+move to the morning the same way. A rule with `quiet_hours = {}` lets
+nudges go out any time. Turning it on also fetches merge details for unapproved
+PRs (about 4 extra `nodes` queries per cycle for 70 PRs).
+With `author_slack_id` set, the message also mentions me (`<@U…>`), so I
+get the notification and follow any thread the maintainers start.
+
+The maintainers usually live in another workspace than my DMs (work's
+Enterprise Slack), so a nudge normally goes to a `webhook:<name>` route: an
+incoming webhook bound to one channel, its URL a secret resolved like the
+tokens (credential `webhook-<name>`, `$SLACK_WEBHOOK_<NAME>`, Keychain
+account `webhook-<name>`). Webhook posts report no `ts`, so they never
+thread.
+
+```toml
+[needs_maintainer]
+mention_group = "S0123ABCD"
+mention_name  = "fullsend-maintainers"
+remind_after  = "24h"
+```
 
 ### 4.4 `review_requested`
 

@@ -23,6 +23,7 @@ type ReadyInfo struct {
 type Explanation struct {
 	Outcomes []Outcome
 	Ready    *ReadyInfo // only for open PRs authored by the user
+	Awaiting *ReadyInfo // needs_maintainer, likewise
 }
 
 // Explain classifies the whole history of repo#n and evaluates the rules.
@@ -63,6 +64,13 @@ func (e *Engine) Explain(ctx context.Context, repo string, n int) (Explanation, 
 		ev := classify.ReadyEvent(pr, e.Config.GitHub.User, e.Now())
 		info.Outcome = Outcome{Event: ev, Decision: rules.Evaluate(e.Config, ev)}
 		ex.Ready = info
+
+		r, why = classify.AwaitingMaintainer(pr, e.readyRules())
+		aw := &ReadyInfo{Why: why, Assessed: true, State: map[classify.Readiness]string{
+			classify.Ready: "waiting only on a maintainer", classify.NotReady: "no", classify.Unknown: "unknown"}[r]}
+		nev := classify.NeedsMaintainerEvent(pr, e.Config.GitHub.User, e.Config.Maintainer.Ping(), e.Config.Maintainer.AuthorPing(), e.Now())
+		aw.Outcome = Outcome{Event: nev, Decision: rules.Evaluate(e.Config, nev)}
+		ex.Awaiting = aw
 	}
 	return ex, nil
 }

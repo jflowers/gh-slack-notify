@@ -24,6 +24,8 @@ func Slack(e event.Event) (text string, blocks []any) {
 	switch {
 	case e.Type == event.ReadyToMerge:
 		head = fmt.Sprintf("%s %s %s · %s", Emoji[e.Type], link, e.Verb(), esc(e.Title))
+	case e.Type == event.NeedsMaintainer:
+		head = nudgeLine(e, slackPing(e.Ping), link) + "\n_" + esc(e.Title) + "_" + authorLine(e)
 	case e.Type == event.Merged && e.Actor == "":
 		head = fmt.Sprintf("%s %s was merged%s · %s", Emoji[e.Type], link, esc(mergedVia(e)), esc(e.Title))
 	case e.Type == event.ReviewRequested && e.Actor == "":
@@ -63,6 +65,10 @@ func Slack(e event.Event) (text string, blocks []any) {
 	})
 
 	// The fallback is what push notifications show, so it's the headline.
+	// A nudge's fallback carries the real mention, so the group is pinged.
+	if e.Type == event.NeedsMaintainer {
+		return fmt.Sprintf("%s %s: %s needs a maintainer's approval%s", Emoji[e.Type], slackPing(e.Ping), esc(e.Ref()), authorLine(e)), blocks
+	}
 	return Headline(e), blocks
 }
 
@@ -111,7 +117,7 @@ func SlackDigest(evs []event.Event) (text string, blocks []any) {
 		shown++
 		var line string
 		switch {
-		case e.Type == event.ReadyToMerge:
+		case e.Type == event.ReadyToMerge || e.Type == event.NeedsMaintainer:
 			line = fmt.Sprintf("%s <%s|%s>", Emoji[e.Type], escURL(e.URL), e.Verb())
 		case e.Type == event.Merged && e.Actor == "":
 			line = fmt.Sprintf("%s <%s|merged%s>", Emoji[e.Type], escURL(e.URL), esc(mergedVia(e)))

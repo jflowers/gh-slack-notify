@@ -29,6 +29,10 @@ type PR struct {
 	MergeStateStatus string // CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, HAS_HOOKS, DRAFT, UNKNOWN
 	ChecksState      string // SUCCESS, FAILURE, PENDING, ERROR, EXPECTED, or "" (no checks)
 	HeadSHA          string
+	// UnresolvedThreads counts open review threads (any author). A PR
+	// with more than 100 threads and none open among the first 100
+	// counts as 1, to stay on the safe side.
+	UnresolvedThreads int
 }
 
 // A search page of 100 with cheap fields took ~8 s, close to GitHub's 10 s
@@ -54,6 +58,7 @@ const prDetailQuery = `query($ids: [ID!]!) {
     ... on PullRequest {
       id mergeable mergeStateStatus headRefOid
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
     }
   }
 }`
@@ -157,6 +162,14 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 					} `json:"commit"`
 				} `json:"nodes"`
 			} `json:"commits"`
+			ReviewThreads struct {
+				PageInfo struct {
+					HasNextPage bool `json:"hasNextPage"`
+				} `json:"pageInfo"`
+				Nodes []struct {
+					IsResolved bool `json:"isResolved"`
+				} `json:"nodes"`
+			} `json:"reviewThreads"`
 		} `json:"nodes"`
 	}
 	if err := c.GraphQL(ctx, prDetailQuery, map[string]any{"ids": ids}, &data); err != nil {
@@ -172,6 +185,14 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 		p.Mergeable, p.MergeStateStatus, p.HeadSHA = n.Mergeable, n.MergeStateStatus, n.HeadRefOid
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
 			p.ChecksState = n.Commits.Nodes[0].Commit.StatusCheckRollup.State
+		}
+		for _, t := range n.ReviewThreads.Nodes {
+			if !t.IsResolved {
+				p.UnresolvedThreads++
+			}
+		}
+		if p.UnresolvedThreads == 0 && n.ReviewThreads.PageInfo.HasNextPage {
+			p.UnresolvedThreads = 1
 		}
 	}
 	return nil

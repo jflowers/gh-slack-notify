@@ -11,10 +11,26 @@ import (
 )
 
 // Sink delivers events to routes: "dm" (the configured user's DM with the
-// bot), "#name", or a channel ID.
+// bot), "#name", a channel ID, or "webhook:<name>".
 type Sink struct {
-	Client *Client
-	DMUser string
+	Client   *Client
+	DMUser   string
+	Webhooks map[string]string // webhook name -> incoming webhook URL (secret)
+}
+
+// post sends a message to route: through its webhook for a webhook route,
+// else to the channel ch with the bot token.
+func (s *Sink) post(ctx context.Context, route, ch string, m Message) (Posted, error) {
+	if name := WebhookName(route); name != "" {
+		url := s.Webhooks[name]
+		if url == "" {
+			return Posted{}, &Error{Method: "webhook", Code: "webhook_not_configured"}
+		}
+		// No ts: later events for the item start a fresh message.
+		return Posted{Channel: route}, s.Client.PostWebhook(ctx, url, m)
+	}
+	m.Channel = ch
+	return s.Client.Post(ctx, m)
 }
 
 // Channel resolves a route to something chat.postMessage accepts.
@@ -25,7 +41,7 @@ func (s *Sink) Channel(ctx context.Context, route string) (string, error) {
 		}
 		return s.Client.OpenDM(ctx, s.DMUser)
 	}
-	return route, nil // "#name" and channel IDs both work as-is
+	return route, nil // "#name", channel IDs and webhook routes pass as-is
 }
 
 // Deliver posts e to route, as a reply under thread when it's set, and
@@ -39,7 +55,7 @@ func (s *Sink) Deliver(ctx context.Context, e event.Event, route string, thread 
 		thread.TS = ""
 	}
 	text, blocks := render.Slack(e)
-	p, err := s.Client.Post(ctx, Message{Channel: ch, Text: text, Blocks: blocks, ThreadTS: thread.TS})
+	p, err := s.post(ctx, route, ch, Message{Text: text, Blocks: blocks, ThreadTS: thread.TS})
 	return p.Channel, p.TS, err
 }
 
@@ -50,7 +66,7 @@ func (s *Sink) DeliverDigest(ctx context.Context, route string, evs []event.Even
 		return "", "", err
 	}
 	text, blocks := render.SlackDigest(evs)
-	p, err := s.Client.Post(ctx, Message{Channel: ch, Text: text, Blocks: blocks})
+	p, err := s.post(ctx, route, ch, Message{Text: text, Blocks: blocks})
 	return p.Channel, p.TS, err
 }
 
@@ -60,7 +76,7 @@ func (s *Sink) Test(ctx context.Context, route, text string) (Posted, error) {
 	if err != nil {
 		return Posted{}, err
 	}
-	return s.Client.Post(ctx, Message{Channel: ch, Text: text})
+	return s.post(ctx, route, ch, Message{Text: text})
 }
 
 // Describe gives a short hint for common setup errors.
@@ -75,6 +91,11 @@ func Describe(err error) string {
 		"missing_scope":          "the bot token needs chat:write and im:write",
 		"invalid_auth":           "the bot token is wrong or was revoked",
 		"dm_user_not_configured": `set slack.dm_user to your Slack member ID to use route "dm"`,
+		"webhook_not_configured": "no URL stored for this webhook route (see README: Webhook routes)",
+		"no_service":             "the webhook was deleted or its app uninstalled; add a new one and store its URL",
+		"invalid_token":          "the webhook was revoked; add a new one and store its URL",
+		"channel_is_archived":    "the webhook's channel is archived",
+		"action_prohibited":      "a workspace admin restricted this webhook's channel",
 	}[e.Code]
 	if hint == "" {
 		return err.Error()
