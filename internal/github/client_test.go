@@ -350,3 +350,53 @@ func TestMergedVia(t *testing.T) {
 		}
 	}
 }
+
+func TestPRDetailsPagesReviewThreads(t *testing.T) {
+	resolved := func(n int) string {
+		return strings.TrimSuffix(strings.Repeat(`{"isResolved":true},`, n), ",")
+	}
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.Unmarshal(b, &req)
+		switch {
+		case strings.Contains(req.Query, "search("):
+			fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+			  {"id":"PR_A","number":1,"repository":{"nameWithOwner":"o/r"}},
+			  {"id":"PR_B","number":2,"repository":{"nameWithOwner":"o/r"}}]}}}`)
+		case strings.Contains(req.Query, "nodes(ids:"):
+			page := `{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[` + resolved(100) + `]}`
+			fmt.Fprintf(w, `{"data":{"nodes":[{"id":"PR_A","reviewThreads":%s},{"id":"PR_B","reviewThreads":%s}]}}`, page, page)
+		case strings.Contains(req.Query, "node(id:"):
+			id, after := req.Variables["id"].(string), req.Variables["after"].(string)
+			pages = append(pages, id+"@"+after)
+			switch {
+			case id == "PR_A" && after == "c1": // all resolved, one more page
+				fmt.Fprintf(w, `{"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"c2"},"nodes":[%s]}}}}`, resolved(100))
+			case id == "PR_A" && after == "c2":
+				fmt.Fprintf(w, `{"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}`, resolved(37))
+			case id == "PR_B" && after == "c1": // an open thread, then more pages not read
+				fmt.Fprint(w, `{"data":{"node":{"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"c2"},"nodes":[{"isResolved":true},{"isResolved":false}]}}}}`)
+			default:
+				t.Errorf("unexpected thread page %s@%s", id, after)
+			}
+		default:
+			t.Errorf("unexpected query %s", req.Query)
+		}
+	}))
+	defer srv.Close()
+	prs, err := New(srv.URL, "tok").MyOpenPRs(context.Background(), "me", func(PR) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prs[0].UnresolvedThreads != 0 || prs[1].UnresolvedThreads != 1 {
+		t.Errorf("unresolved = %d, %d; want 0, 1", prs[0].UnresolvedThreads, prs[1].UnresolvedThreads)
+	}
+	if got := strings.Join(pages, " "); got != "PR_A@c1 PR_A@c2 PR_B@c1" {
+		t.Errorf("thread pages = %s", got)
+	}
+}

@@ -29,9 +29,10 @@ type PR struct {
 	MergeStateStatus string // CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, HAS_HOOKS, DRAFT, UNKNOWN
 	ChecksState      string // SUCCESS, FAILURE, PENDING, ERROR, EXPECTED, or "" (no checks)
 	HeadSHA          string
-	// UnresolvedThreads counts open review threads (any author). A PR
-	// with more than 100 threads and none open among the first 100
-	// counts as 1, to stay on the safe side.
+	// UnresolvedThreads counts open review threads (any author). Past the
+	// first 100 threads, the rest are read only while none is open yet,
+	// so a busy PR may undercount, but never counts 0 wrongly. A PR with
+	// more than maxThreadPages pages counts as 1, to stay on the safe side.
 	UnresolvedThreads int
 }
 
@@ -58,10 +59,65 @@ const prDetailQuery = `query($ids: [ID!]!) {
     ... on PullRequest {
       id mergeable mergeStateStatus headRefOid
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
+      reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
     }
   }
 }`
+
+// prThreadsQuery reads further pages of one PR's review threads.
+const prThreadsQuery = `query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
+    }
+  }
+}`
+
+// maxThreadPages bounds how many pages of review threads one PR may cost.
+const maxThreadPages = 10
+
+type threadPage struct {
+	PageInfo struct {
+		HasNextPage bool   `json:"hasNextPage"`
+		EndCursor   string `json:"endCursor"`
+	} `json:"pageInfo"`
+	Nodes []struct {
+		IsResolved bool `json:"isResolved"`
+	} `json:"nodes"`
+}
+
+func (t threadPage) unresolved() int {
+	n := 0
+	for _, x := range t.Nodes {
+		if !x.IsResolved {
+			n++
+		}
+	}
+	return n
+}
+
+// moreUnresolved reads a PR's review threads after the first page until it
+// finds an open one or runs out. It returns how many it found open.
+func (c *Client) moreUnresolved(ctx context.Context, id string, page threadPage) (int, error) {
+	for i := 1; page.PageInfo.HasNextPage; i++ {
+		if i >= maxThreadPages {
+			return 1, nil
+		}
+		var data struct {
+			Node struct {
+				ReviewThreads threadPage `json:"reviewThreads"`
+			} `json:"node"`
+		}
+		if err := c.GraphQL(ctx, prThreadsQuery, map[string]any{"id": id, "after": page.PageInfo.EndCursor}, &data); err != nil {
+			return 0, err
+		}
+		page = data.Node.ReviewThreads
+		if n := page.unresolved(); n > 0 {
+			return n, nil
+		}
+	}
+	return 0, nil
+}
 
 // MyOpenPRs returns every open, unarchived PR authored by login. Merge
 // details are fetched for the PRs where detail(pr) is true.
@@ -162,14 +218,7 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 					} `json:"commit"`
 				} `json:"nodes"`
 			} `json:"commits"`
-			ReviewThreads struct {
-				PageInfo struct {
-					HasNextPage bool `json:"hasNextPage"`
-				} `json:"pageInfo"`
-				Nodes []struct {
-					IsResolved bool `json:"isResolved"`
-				} `json:"nodes"`
-			} `json:"reviewThreads"`
+			ReviewThreads threadPage `json:"reviewThreads"`
 		} `json:"nodes"`
 	}
 	if err := c.GraphQL(ctx, prDetailQuery, map[string]any{"ids": ids}, &data); err != nil {
@@ -186,13 +235,13 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
 			p.ChecksState = n.Commits.Nodes[0].Commit.StatusCheckRollup.State
 		}
-		for _, t := range n.ReviewThreads.Nodes {
-			if !t.IsResolved {
-				p.UnresolvedThreads++
-			}
-		}
+		p.UnresolvedThreads = n.ReviewThreads.unresolved()
 		if p.UnresolvedThreads == 0 && n.ReviewThreads.PageInfo.HasNextPage {
-			p.UnresolvedThreads = 1
+			more, err := c.moreUnresolved(ctx, n.ID, n.ReviewThreads)
+			if err != nil {
+				return err
+			}
+			p.UnresolvedThreads = more
 		}
 	}
 	return nil
