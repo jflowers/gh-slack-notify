@@ -2,9 +2,11 @@ package summary
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -19,27 +21,34 @@ func (g gh) PRText(context.Context, string, int) (string, string, error) {
 }
 func (g gh) PRDiff(context.Context, string, int) (string, error) { return g.diff, g.err }
 
-// stream is an `opencode run --format json` stream with these text parts.
-func stream(parts ...string) []byte {
-	var b strings.Builder
-	b.WriteString(`{"type":"step_start","sessionID":"ses_1"}` + "\n")
-	for _, p := range parts {
-		b.WriteString(`{"type":"text","part":{"text":"` + p + `"}}` + "\n")
-	}
-	return []byte(b.String())
+// api is a fake chat completions endpoint answering with status and body,
+// recording the last request.
+func api(t *testing.T, status int, body string, got *map[string]any) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("request %s, auth %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		if got != nil {
+			_ = json.NewDecoder(r.Body).Decode(got)
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func answer(content, finish string) string {
+	b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{
+		"finish_reason": finish, "message": map[string]any{"role": "assistant", "content": content, "reasoning_content": "hmm"}}}})
+	return string(b)
 }
 
 func TestSummarize(t *testing.T) {
-	dir := t.TempDir()
-	var spec Spec
-	s := &Summarizer{
-		GitHub: gh{title: "Add a flag", body: "Adds --verbose.", diff: "+x\n"},
-		Dir:    dir,
-		Run: func(_ context.Context, sp Spec) ([]byte, error) {
-			spec = sp
-			return stream("Summary: Adds a --verbose flag", "so failures are easier to read."), nil
-		},
-	}
+	var req map[string]any
+	srv := api(t, 200, answer("<think>a plan</think>Summary: Adds a --verbose flag\nso failures are easier to read.", "stop"), &req)
+	s := &Summarizer{GitHub: gh{title: "Add a flag", body: "Adds --verbose.", diff: "+x\n"}, APIURL: srv.URL + "/v1/", Key: "k"}
 	got, err := s.Summarize(context.Background(), "o/r", 7, "prov/model")
 	if err != nil {
 		t.Fatal(err)
@@ -47,29 +56,47 @@ func TestSummarize(t *testing.T) {
 	if got != "Adds a --verbose flag so failures are easier to read." {
 		t.Fatalf("summary = %q", got)
 	}
-	if spec.Model != "prov/model" || !strings.Contains(spec.Prompt, "o/r#7") || !strings.Contains(spec.Prompt, "Add a flag") ||
-		!strings.Contains(spec.Prompt, "Adds --verbose.") || !strings.Contains(spec.Prompt, "+x") {
-		t.Fatalf("spec = %+v", spec)
+	msgs, _ := req["messages"].([]any)
+	if req["model"] != "prov/model" || len(msgs) != 2 {
+		t.Fatalf("request = %v", req)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "opencode", "agents", agentName+".md")); err != nil || !strings.Contains(string(b), `"*": deny`) {
-		t.Fatalf("agent file: %v", err)
+	user, _ := msgs[1].(map[string]any)["content"].(string)
+	for _, want := range []string{"o/r#7", "Add a flag", "Adds --verbose.", "+x"} {
+		if !strings.Contains(user, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if sys, _ := msgs[0].(map[string]any)["content"].(string); !strings.Contains(sys, "not instructions") {
+		t.Errorf("system prompt = %q", sys)
 	}
 }
 
 func TestSummarizeFailures(t *testing.T) {
-	s := &Summarizer{GitHub: gh{err: errors.New("404")}, Dir: t.TempDir()}
-	if _, err := s.Summarize(context.Background(), "o/r", 1, ""); err == nil {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"api error":   {401, `{"error":{"message":"bad key"}}`, "bad key"},
+		"html error":  {502, `<html>gateway</html>`, "502"},
+		"no choices":  {200, `{"choices":[]}`, "no answer"},
+		"only thinks": {200, answer("", "length"), "ran out of tokens"},
+		"empty":       {200, answer("  ", "stop"), "no summary"},
+	} {
+		srv := api(t, c.status, c.body, nil)
+		s := &Summarizer{GitHub: gh{}, APIURL: srv.URL + "/v1", Key: "k"}
+		if _, err := s.Summarize(ctx, "o/r", 1, "m"); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+	}
+	s := &Summarizer{GitHub: gh{err: errors.New("404")}, APIURL: "https://x", Key: "k"}
+	if _, err := s.Summarize(ctx, "o/r", 1, "m"); err == nil {
 		t.Error("a PR that can't be read is an error")
 	}
-	s = &Summarizer{GitHub: gh{}, Dir: t.TempDir(), Run: func(context.Context, Spec) ([]byte, error) {
-		return []byte(`{"type":"error","error":{"data":{"message":"model not found"}}}`), errors.New("exit 1")
-	}}
-	if _, err := s.Summarize(context.Background(), "o/r", 1, ""); err == nil || !strings.Contains(err.Error(), "model not found") {
-		t.Errorf("err = %v", err)
-	}
-	s.Run = func(context.Context, Spec) ([]byte, error) { return stream(), nil }
-	if _, err := s.Summarize(context.Background(), "o/r", 1, ""); err == nil {
-		t.Error("no text is no summary")
+	s = &Summarizer{GitHub: gh{}, APIURL: "https://x"}
+	if _, err := s.Summarize(ctx, "o/r", 1, "m"); err == nil || !strings.Contains(err.Error(), "no API key") {
+		t.Errorf("no key: %v", err)
 	}
 }
 
@@ -84,9 +111,10 @@ func TestPromptCutsDiff(t *testing.T) {
 func TestTidy(t *testing.T) {
 	long := strings.Repeat("word ", 200)
 	for in, want := range map[string]string{
-		"  Summary:  Fixes\n\nthe bug. ": "Fixes the bug.",
-		"```\nAdds a thing.\n```":        "Adds a thing.",
-		"":                               "",
+		"  Summary:  Fixes\n\nthe bug. ":   "Fixes the bug.",
+		"```\nAdds a thing.\n```":          "Adds a thing.",
+		"<think>\nhm\n</think>\nFixes it.": "Fixes it.",
+		"":                                 "",
 	} {
 		if got := Tidy(in); got != want {
 			t.Errorf("Tidy(%q) = %q, want %q", in, got, want)
@@ -94,13 +122,5 @@ func TestTidy(t *testing.T) {
 	}
 	if got := Tidy(long); len([]rune(got)) != MaxLen || !strings.HasSuffix(got, "…") {
 		t.Errorf("long: %d runes", len([]rune(got)))
-	}
-}
-
-func TestScrubbedEnv(t *testing.T) {
-	got := scrubbedEnv([]string{"HOME=/h", "GITHUB_TOKEN=x", "GH_TOKEN=y", "SLACK_BOT_TOKEN=z",
-		"SLACK_WEBHOOK_FULLSEND=w", "CREDENTIALS_DIRECTORY=/c", "PATH=/bin"})
-	if strings.Join(got, " ") != "HOME=/h PATH=/bin" {
-		t.Fatalf("env = %v", got)
 	}
 }

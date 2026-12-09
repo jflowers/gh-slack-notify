@@ -6,8 +6,8 @@ that become ready to merge, requests for my review, and my PRs merged by
 someone else. Rules can differ per org and per repo. It can also post a
 cheeky, emoji-laden nudge in a channel asking a maintainers' group to
 approve one of my PRs once approval is all it lacks (`needs_maintainer`,
-opt-in per rule), optionally with a short AI summary of the PR written by
-a headless [opencode](https://opencode.ai) run (`summary = true`; see
+opt-in per rule), optionally with a short AI summary of the PR from an
+OpenAI-compatible API (`summary = true`; see
 [SPEC.md §4.3a](SPEC.md#43a-needs_maintainer)).
 
 It runs as an always-on polling daemon (systemd on a small Linux box) and

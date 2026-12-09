@@ -217,37 +217,38 @@ thread.
 mention_group = "S0123ABCD"
 mention_name  = "fullsend-maintainers"
 remind_after  = "24h"
-summary       = true                         # optional: an AI summary of the PR
-summary_model = "opencode/claude-haiku-5-5"  # "" = opencode's default
+summary       = true             # optional: an AI summary of the PR
+summary_model = "gpt-5.4-mini"   # the API's model ID
 ```
 
 #### PR summary
 
 With `summary = true`, each nudge quotes a short summary of the PR (one to
 three sentences on what it changes and why), so maintainers can tell at a
-glance whether it's theirs to approve. It's written by a headless
-`opencode run`, the way gh-hud's supervisor runs its agent:
+glance whether it's theirs to approve. It comes from one call to an
+OpenAI-compatible chat completions API: `summary_api_url` (default EnMaaS,
+`https://api.enmaas.devshift.net/v1`) plus `/chat/completions`, with
+`summary_model`.
 
-- in an empty directory beside the state database (`summary/work`), with
-  this program's own opencode config (`summary/opencode`, written from the
-  embedded `internal/summary/opencode/agents/pr-summary.md`) and
-  `OPENCODE_DISABLE_PROJECT_CONFIG=1`;
-- the agent has no tools (`"*": deny`). The notifier fetches the PR's
-  title, description and diff (the diff cut at 80 KiB) and puts them in the
-  prompt, so the agent needs no GitHub access or checkout;
-- its model keys come from `~/.config/agent-env`, sourced by the shell that
-  starts it; the notifier's own GitHub and Slack credentials are removed
-  from its environment;
-- the answer is tidied to one plain line of at most 400 characters and
-  Slack-escaped, so it can't mention anyone.
+- The notifier fetches the PR's title, description and diff (the diff cut
+  at 80 KiB) and sends them, with a fixed system prompt
+  (`internal/summary/prompt.md`) that treats them as data. The model gets
+  no tools and nothing else.
+- The API key is its own secret, `summary-api-key`, resolved like the
+  tokens (systemd credential `summary-api-key`, `$SUMMARY_API_KEY`,
+  Keychain account `summary-api-key`). Nothing else is started, so the
+  service's sandbox needs only HTTPS out to one more host.
+- The answer's reasoning is dropped (`content` only, and any
+  `<think>…</think>`), and it's tidied to one plain line of at most 400
+  characters and Slack-escaped, so it can't mention anyone.
 
 The summary is made when the nudge is sent, not in the poll cycle, so a
 slow model holds no transaction open, and it's saved in the outbox
 payload: a retry sends the same text without asking again, and a reminder
-gets a fresh summary of the PR as it then stands. A run that fails or
-passes `summary_timeout` (default 3m) is logged and the nudge goes without
+gets a fresh summary of the PR as it then stands. A call that fails or
+passes `summary_timeout` (default 2m) is logged and the nudge goes without
 a summary. `gh-slack-notify summarize <pr>` prints the summary a nudge
-would carry; `check` reports where opencode was found.
+would carry; `check` says where the key comes from.
 
 ### 4.4 `review_requested`
 

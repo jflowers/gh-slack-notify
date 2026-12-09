@@ -1,14 +1,11 @@
-// Package summary asks an AI agent for a short summary of a pull request,
+// Package summary asks an AI model for a short summary of a pull request,
 // for the needs_maintainer nudge.
 //
-// It runs opencode headless, the way gh-hud's supervisor does: in an empty
-// directory under the state dir, with this program's own opencode config
-// (opencode/agents/pr-summary.md, embedded), whose agent has no tools at
-// all. The PR's title, description and diff are fetched here and passed in
-// the prompt, so the agent needs neither GitHub access nor a checkout. Its
-// model keys come from ~/.config/agent-env, loaded by the shell that starts
-// it, so their values never pass through this program; the GitHub and Slack
-// credentials are taken out of its environment.
+// It makes one call to an OpenAI-compatible chat completions API (by
+// default EnMaaS). The PR's title, description and diff are fetched here and
+// sent in the request; the model gets no tools and no other context. Only
+// the API key, a secret of its own, goes with it: nothing else runs, so the
+// daemon's sandbox needs only HTTPS out to one more host.
 package summary
 
 import (
@@ -18,25 +15,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"io"
+	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-//go:embed opencode/agents/pr-summary.md
-var agentMD []byte
+//go:embed prompt.md
+var systemPrompt string
 
-const agentName = "pr-summary"
+// DefaultAPIURL is EnMaaS's OpenAI-compatible API.
+const DefaultAPIURL = "https://api.enmaas.devshift.net/v1"
 
-// MaxLen caps a summary, in characters. The agent is asked for 300.
+// MaxLen caps a summary, in characters. The model is asked for 300.
 const MaxLen = 400
 
-// maxDiff caps how much of the diff goes into the prompt. The prompt is one
-// argument to opencode, and Linux allows 128 KiB per argument.
+// maxDiff caps how much of the diff goes into the request.
 const maxDiff = 80 << 10
+
+// maxTokens leaves room for a reasoning model to think before it answers.
+const maxTokens = 16000
 
 // GitHub is what a summary needs to read a PR.
 type GitHub interface {
@@ -44,28 +44,23 @@ type GitHub interface {
 	PRText(ctx context.Context, repo string, n int) (title, body string, err error)
 }
 
-// Spec is one opencode run.
-type Spec struct {
-	Dir       string // working directory (empty)
-	ConfigDir string // OPENCODE_CONFIG_DIR, holding agents/pr-summary.md
-	Model     string // provider/model, or "" for opencode's default
-	Title     string
-	Prompt    string
-}
-
 // Summarizer writes PR summaries.
 type Summarizer struct {
 	GitHub GitHub
-	// Dir holds the opencode config and the run's working directory,
-	// e.g. a "summary" directory beside the state database.
-	Dir string
-	// Run runs opencode; nil runs the real one (tests stub it).
-	Run func(ctx context.Context, s Spec) ([]byte, error)
+	APIURL string // base URL, e.g. DefaultAPIURL; /chat/completions is added
+	Key    string // bearer token
+	HTTP   *http.Client
 }
 
 // Summarize returns a short plain-text summary of repo#n, or why there is
-// none. model is opencode's provider/model, "" for its default.
+// none. model is the API's model ID. ctx bounds the whole thing.
 func (s *Summarizer) Summarize(ctx context.Context, repo string, n int, model string) (string, error) {
+	if s.Key == "" {
+		return "", errors.New("no API key")
+	}
+	if model == "" {
+		return "", errors.New("no model")
+	}
 	title, body, err := s.GitHub.PRText(ctx, repo, n)
 	if err != nil {
 		return "", fmt.Errorf("reading the PR: %w", err)
@@ -74,37 +69,79 @@ func (s *Summarizer) Summarize(ctx context.Context, repo string, n int, model st
 	if err != nil {
 		return "", fmt.Errorf("reading the diff: %w", err)
 	}
-	cfgDir := filepath.Join(s.Dir, "opencode")
-	work := filepath.Join(s.Dir, "work")
-	for _, d := range []string{filepath.Join(cfgDir, "agents"), work} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return "", err
-		}
-	}
-	agentFile := filepath.Join(cfgDir, "agents", agentName+".md")
-	if old, err := os.ReadFile(agentFile); err != nil || !bytes.Equal(old, agentMD) {
-		if err := os.WriteFile(agentFile, agentMD, 0o600); err != nil {
-			return "", fmt.Errorf("writing the agent: %w", err)
-		}
-	}
-	run := s.Run
-	if run == nil {
-		run = RunOpencode
-	}
-	ref := fmt.Sprintf("%s#%d", repo, n)
-	out, runErr := run(ctx, Spec{Dir: work, ConfigDir: cfgDir, Model: model,
-		Title: "gh-slack-notify summary: " + ref, Prompt: Prompt(ref, title, body, diff)})
-	text, err := answer(out)
+	text, err := s.complete(ctx, model, Prompt(fmt.Sprintf("%s#%d", repo, n), title, body, diff))
 	if err != nil {
-		if runErr != nil {
-			return "", fmt.Errorf("%w (opencode: %w)", err, runErr)
-		}
 		return "", err
+	}
+	if text = Tidy(text); text == "" {
+		return "", errors.New("the model gave no summary")
 	}
 	return text, nil
 }
 
-// Prompt is the brief for one PR.
+// complete sends one chat completion and returns the answer's text.
+func (s *Summarizer) complete(ctx context.Context, model, prompt string) (string, error) {
+	req, err := json.Marshal(map[string]any{
+		"model":                 model,
+		"max_completion_tokens": maxTokens,
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": prompt},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.APIURL, "/")+"/chat/completions", bytes.NewReader(req))
+	if err != nil {
+		return "", err
+	}
+	hr.Header.Set("Authorization", "Bearer "+s.Key)
+	hr.Header.Set("Content-Type", "application/json")
+	hr.Header.Set("User-Agent", "gh-slack-notify")
+	hc := s.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 3 * time.Minute}
+	}
+	resp, err := hc.Do(hr)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	jerr := json.Unmarshal(b, &out)
+	switch {
+	case out.Error != nil && out.Error.Message != "":
+		return "", fmt.Errorf("API %d: %s", resp.StatusCode, clip(out.Error.Message, 200))
+	case resp.StatusCode != http.StatusOK:
+		return "", fmt.Errorf("API %d: %s", resp.StatusCode, clip(strings.TrimSpace(string(b)), 200))
+	case jerr != nil:
+		return "", fmt.Errorf("API answer doesn't parse: %w", jerr)
+	case len(out.Choices) == 0:
+		return "", errors.New("the API returned no answer")
+	}
+	c := out.Choices[0]
+	if strings.TrimSpace(c.Message.Content) == "" && c.FinishReason == "length" {
+		return "", errors.New("the model ran out of tokens before answering")
+	}
+	return c.Message.Content, nil
+}
+
+// Prompt is the user message for one PR.
 func Prompt(ref, title, body, diff string) string {
 	if body = strings.TrimSpace(body); body == "" {
 		body = "(none)"
@@ -125,117 +162,13 @@ func Prompt(ref, title, body, diff string) string {
 		ref, title, body, diff, note)
 }
 
-// shell starts opencode with the model keys from agent-env. The prompt is
-// $1. agent-env holds plain KEY=value lines, so set -a exports them.
-const shell = `if [ -r "$HOME/.config/agent-env" ]; then set -a; . "$HOME/.config/agent-env"; set +a; fi
-set -- "$1" --agent ` + agentName + ` --format json --title "$SUMMARY_TITLE"
-if [ -n "$SUMMARY_MODEL" ]; then set -- "$@" --model "$SUMMARY_MODEL"; fi
-prompt=$1
-shift
-exec "$SUMMARY_OPENCODE" run "$@" "$prompt"
-`
+var thinking = regexp.MustCompile(`(?s)<think>.*?</think>`)
 
-// RunOpencode runs opencode headless. Stdin is the null device: opencode
-// run waits on an open stdin.
-func RunOpencode(ctx context.Context, s Spec) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "sh", "-c", shell, "sh", s.Prompt) //nolint:gosec // fixed script; the prompt is an argument
-	cmd.Dir = s.Dir
-	cmd.Env = append(scrubbedEnv(os.Environ()),
-		"OPENCODE_CONFIG_DIR="+s.ConfigDir,
-		"OPENCODE_DISABLE_PROJECT_CONFIG=1",
-		"SUMMARY_OPENCODE="+Binary(),
-		"SUMMARY_MODEL="+s.Model,
-		"SUMMARY_TITLE="+s.Title,
-	)
-	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		err = fmt.Errorf("timed out: %w", ctx.Err())
-	}
-	return out.Bytes(), err
-}
-
-// scrubbedEnv drops this program's own credentials: the agent reads only
-// what the prompt gives it.
-func scrubbedEnv(env []string) []string {
-	var out []string
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
-		switch {
-		case k == "GITHUB_TOKEN", k == "GH_TOKEN", k == "CREDENTIALS_DIRECTORY",
-			k == "SLACK_BOT_TOKEN", strings.HasPrefix(k, "SLACK_WEBHOOK_"):
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}
-
-// Binary finds opencode: on PATH, else where mise, Homebrew or an install
-// script put it (a systemd user service has a short PATH).
-func Binary() string {
-	if p, err := exec.LookPath("opencode"); err == nil {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	for _, p := range []string{
-		filepath.Join(home, ".local", "share", "mise", "shims", "opencode"),
-		filepath.Join(home, ".local", "bin", "opencode"),
-		filepath.Join(home, ".opencode", "bin", "opencode"),
-		"/opt/homebrew/bin/opencode",
-		"/usr/local/bin/opencode",
-	} {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return "opencode"
-}
-
-// answer is the agent's summary in an `opencode run --format json`
-// stream: its text, tidied and cut to MaxLen, or why there is none.
-func answer(out []byte) (string, error) {
-	var text strings.Builder
-	var runErr string
-	for _, line := range bytes.Split(out, []byte("\n")) {
-		var ev struct {
-			Type string `json:"type"`
-			Part struct {
-				Text string `json:"text"`
-			} `json:"part"`
-			Error struct {
-				Data struct {
-					Message string `json:"message"`
-				} `json:"data"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(line, &ev) != nil {
-			continue
-		}
-		switch ev.Type {
-		case "text":
-			text.WriteString(ev.Part.Text)
-			text.WriteString("\n")
-		case "error":
-			runErr = ev.Error.Data.Message
-		}
-	}
-	s := Tidy(text.String())
-	if s == "" {
-		if runErr != "" {
-			return "", fmt.Errorf("the run failed: %s", clip(runErr, 160))
-		}
-		return "", errors.New("the agent gave no summary")
-	}
-	return s, nil
-}
-
-// Tidy makes agent text one plain line: no code fences, no leading
-// "Summary:", whitespace collapsed, at most MaxLen characters.
+// Tidy makes model text one plain line: no inline reasoning, no code
+// fences, no leading "Summary:", whitespace collapsed, at most MaxLen
+// characters.
 func Tidy(s string) string {
+	s = thinking.ReplaceAllString(s, "")
 	s = strings.ReplaceAll(s, "```", "")
 	s = strings.Join(strings.Fields(s), " ")
 	for _, p := range []string{"Summary:", "**Summary:**", "TL;DR:"} {

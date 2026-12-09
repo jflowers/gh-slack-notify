@@ -30,7 +30,7 @@ func summaryConfig() string {
 	return strings.Replace(nudgeCfg, `remind_after = "24h"`,
 		`remind_after = "24h"
 summary = true
-summary_model = "opencode/some-model"`, 1)
+summary_model = "some-model"`, 1)
 }
 
 func nudged(h *harness) []event.Event {
@@ -55,7 +55,7 @@ func TestNudgeSummary(t *testing.T) {
 	if len(got) != 1 || got[0].Summary != s.text || !got[0].Summarized {
 		t.Fatalf("want one nudge with the summary, got %+v", got)
 	}
-	if s.calls != 1 || s.model != "opencode/some-model" {
+	if s.calls != 1 || s.model != "some-model" {
 		t.Fatalf("calls = %d, model = %q", s.calls, s.model)
 	}
 }

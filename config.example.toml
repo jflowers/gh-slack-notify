@@ -50,12 +50,14 @@ require_checks = true         # check rollup must be SUCCESS (no checks counts a
 mention_name = "fullsend-maintainers"  # its handle, for the label and fallbacks
 # author_slack_id = "U0123456789"      # YOUR member ID in that workspace, so you're pinged and follow the thread
 remind_after = "24h"                   # at most one nudge per PR this often; "0s" = only ever once
-# Quote a short AI summary of the PR in each nudge, written by a headless
-# opencode run (model keys from ~/.config/agent-env). If it fails, the nudge
-# goes without one. Try it: gh-slack-notify summarize <pr-url>
+# Quote a short AI summary of the PR in each nudge, from one call to an
+# OpenAI-compatible API. Its key is the secret summary-api-key:
+#   security add-generic-password -U -s gh-slack-notify -a summary-api-key -w
+# If the call fails, the nudge goes without one. Try: gh-slack-notify summarize <pr-url>
 # summary = true
-# summary_model = "opencode/claude-haiku-5-5"  # provider/model; "" = opencode's default
-# summary_timeout = "3m"
+# summary_model = "gpt-5.4-mini"                            # required with summary
+# summary_api_url = "https://api.enmaas.devshift.net/v1"    # the default
+# summary_timeout = "2m"
 
 # Rules run top to bottom. Every matching rule applies, and for each field the
 # LAST matching rule wins, so put broad rules first and narrow ones after.

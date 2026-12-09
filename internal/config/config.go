@@ -61,14 +61,17 @@ type Maintainer struct {
 	// RemindAfter is the least time between two nudges for the same PR,
 	// even if it leaves and re-enters the waiting state (default 24h).
 	RemindAfter Duration `toml:"remind_after"`
-	// Summary adds a short AI summary of the PR to each nudge, written by
-	// a headless opencode run (model keys from ~/.config/agent-env). A run
-	// that fails or times out leaves the summary out; the nudge still goes.
+	// Summary adds a short AI summary of the PR to each nudge, from one
+	// call to an OpenAI-compatible chat completions API; its key is the
+	// secret summary-api-key. A call that fails or times out leaves the
+	// summary out; the nudge still goes.
 	Summary bool `toml:"summary"`
-	// SummaryModel is the opencode model, provider/model; empty uses
-	// opencode's default.
+	// SummaryModel is the API's model ID; required with summary.
 	SummaryModel string `toml:"summary_model"`
-	// SummaryTimeout bounds one summary run (default 3m).
+	// SummaryAPIURL is the API's base URL (default EnMaaS,
+	// https://api.enmaas.devshift.net/v1); /chat/completions is added.
+	SummaryAPIURL string `toml:"summary_api_url"`
+	// SummaryTimeout bounds one summary (default 2m).
 	SummaryTimeout Duration `toml:"summary_timeout"`
 }
 
@@ -233,7 +236,10 @@ func Parse(text string) (*Config, error) {
 		c.Maintainer.RemindAfter.Duration = 24 * time.Hour
 	}
 	if c.Maintainer.SummaryTimeout.Duration == 0 {
-		c.Maintainer.SummaryTimeout.Duration = 3 * time.Minute
+		c.Maintainer.SummaryTimeout.Duration = 2 * time.Minute
+	}
+	if c.Maintainer.SummaryAPIURL == "" {
+		c.Maintainer.SummaryAPIURL = "https://api.enmaas.devshift.net/v1"
 	}
 	if c.GitHub.APIURL == "" {
 		c.GitHub.APIURL = "https://api.github.com"
@@ -287,6 +293,12 @@ func (c *Config) validate() error {
 	}
 	if c.Maintainer.SummaryTimeout.Duration < 0 {
 		add("needs_maintainer.summary_timeout must not be negative")
+	}
+	if c.Maintainer.Summary && c.Maintainer.SummaryModel == "" {
+		add("needs_maintainer.summary needs summary_model (the API's model ID)")
+	}
+	if u := c.Maintainer.SummaryAPIURL; !strings.HasPrefix(u, "https://") {
+		add("needs_maintainer.summary_api_url %q must be an https:// URL", u)
 	}
 	checkEvents := func(where string, ts []event.Type) {
 		for _, t := range ts {

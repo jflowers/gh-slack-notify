@@ -248,6 +248,12 @@ func slackToken(g globals) (token, source string, err error) {
 	return t, src, nil
 }
 
+// summaryKey resolves the summary API's key, "" if there is none: it's
+// needed only with [needs_maintainer] summary on.
+func summaryKey() (key, source string, err error) {
+	return resolveToken("summary-api-key", "", "SUMMARY_API_KEY")
+}
+
 // webhookSecret is the credential name of a webhook route's URL.
 func webhookSecret(name string) string { return "webhook-" + name }
 
@@ -313,19 +319,23 @@ func newEngine(g globals, needState bool) (*engine.Engine, func(), error) {
 		return nil, nil, err
 	}
 	gh := github.New(cfg.GitHub.APIURL, tok)
-	p := g.statePath
-	if p == "" {
-		p = state.DefaultPath()
+	key, _, err := summaryKey()
+	if err != nil {
+		return nil, nil, err
 	}
 	e := &engine.Engine{
 		Config:     cfg,
 		GitHub:     gh,
 		Now:        time.Now,
 		Log:        slog.Default(),
-		Summarizer: &summary.Summarizer{GitHub: gh, Dir: filepath.Join(filepath.Dir(p), "summary")},
+		Summarizer: &summary.Summarizer{GitHub: gh, APIURL: cfg.Maintainer.SummaryAPIURL, Key: key},
 	}
 	cleanup := func() {}
 	if needState {
+		p := g.statePath
+		if p == "" {
+			p = state.DefaultPath()
+		}
 		db, err := state.Open(p)
 		if err != nil {
 			return nil, nil, fmt.Errorf("state %s: %w", p, err)
@@ -462,11 +472,13 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 			if !strings.EqualFold(cfg.GitHub.User, e.Config.GitHub.User) {
 				return fmt.Errorf("github.user changed (%s → %s); restart instead", e.Config.GitHub.User, cfg.GitHub.User)
 			}
+			sum := e.Summarizer.(*summary.Summarizer)
 			if cfg.GitHub.APIURL != e.Config.GitHub.APIURL {
 				gh := github.New(cfg.GitHub.APIURL, tok)
 				e.GitHub = gh
-				e.Summarizer.(*summary.Summarizer).GitHub = gh
+				sum.GitHub = gh
 			}
+			sum.APIURL = cfg.Maintainer.SummaryAPIURL
 			e.Config = cfg
 			sink.DMUser = cfg.Slack.DMUser
 			return nil
@@ -749,10 +761,12 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 			warn("needs_maintainer.author_slack_id is not set: nudges don't mention you")
 		}
 		if m.Summary {
-			if bin := summary.Binary(); filepath.IsAbs(bin) {
-				ok("nudge summaries run %s (not run now; try 'summarize <pr>')", bin)
+			if _, src, err := summaryKey(); err != nil {
+				fail("summary API key: %v", err)
+			} else if src == "" {
+				fail("needs_maintainer.summary is on but there's no API key (nudges go without a summary): store it with `"+keychainHint+"`, or set $SUMMARY_API_KEY", "summary-api-key")
 			} else {
-				fail("needs_maintainer.summary is on but opencode isn't installed (nudges go without a summary)")
+				ok("nudge summaries use %s at %s, key from %s (not called; try 'summarize <pr>')", m.SummaryModel, m.SummaryAPIURL, src)
 			}
 		}
 	}
