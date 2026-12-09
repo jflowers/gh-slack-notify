@@ -168,7 +168,11 @@ Opt-in: it isn't in the default `defaults.events`, because it pings other
 people. A rule turns it on and routes it to a channel. It fires when one of
 my open PRs waits only on an approval:
 
-- not a draft, not approved, no change requests, no unresolved review
+- not a draft, not approved, no change requests (when branch protection
+  gives a `reviewDecision`, only `CHANGES_REQUESTED` counts: a change
+  request GitHub ignores, say from a bot without write access, doesn't
+  hold up the merge or the nudge; without one, any reviewer's latest
+  change request counts), no unresolved review
   threads (from anyone, bots included: repos like fullsend-ai/fullsend
   require them resolved, and GitHub reports that block as `BLOCKED` just
   like a missing review),
@@ -213,7 +217,37 @@ thread.
 mention_group = "S0123ABCD"
 mention_name  = "fullsend-maintainers"
 remind_after  = "24h"
+summary       = true                         # optional: an AI summary of the PR
+summary_model = "opencode/claude-haiku-5-5"  # "" = opencode's default
 ```
+
+#### PR summary
+
+With `summary = true`, each nudge quotes a short summary of the PR (one to
+three sentences on what it changes and why), so maintainers can tell at a
+glance whether it's theirs to approve. It's written by a headless
+`opencode run`, the way gh-hud's supervisor runs its agent:
+
+- in an empty directory beside the state database (`summary/work`), with
+  this program's own opencode config (`summary/opencode`, written from the
+  embedded `internal/summary/opencode/agents/pr-summary.md`) and
+  `OPENCODE_DISABLE_PROJECT_CONFIG=1`;
+- the agent has no tools (`"*": deny`). The notifier fetches the PR's
+  title, description and diff (the diff cut at 80 KiB) and puts them in the
+  prompt, so the agent needs no GitHub access or checkout;
+- its model keys come from `~/.config/agent-env`, sourced by the shell that
+  starts it; the notifier's own GitHub and Slack credentials are removed
+  from its environment;
+- the answer is tidied to one plain line of at most 400 characters and
+  Slack-escaped, so it can't mention anyone.
+
+The summary is made when the nudge is sent, not in the poll cycle, so a
+slow model holds no transaction open, and it's saved in the outbox
+payload: a retry sends the same text without asking again, and a reminder
+gets a fresh summary of the PR as it then stands. A run that fails or
+passes `summary_timeout` (default 3m) is logged and the nudge goes without
+a summary. `gh-slack-notify summarize <pr>` prints the summary a nudge
+would carry; `check` reports where opencode was found.
 
 ### 4.4 `review_requested`
 
@@ -502,6 +536,7 @@ jflowers. Needs systemd 256 or later (user-scoped credentials).
 | `once [--dry-run]` | one cycle; with `--dry-run`, print the messages instead of sending them |
 | `check` | validate config, verify both tokens, list SSO-blocked orgs, confirm the DM opens |
 | `explain <url>` | show the events and rule decisions for one issue/PR |
+| `summarize <pr>` | print the AI summary a nudge about the PR would carry |
 | `test-slack [route]` | send a test message to a route |
 
 ## 10. Later (not v1)

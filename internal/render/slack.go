@@ -38,6 +38,9 @@ func Slack(e event.Event) (text string, blocks []any) {
 		head += esc(viaTeam(e) + mergedVia(e))
 	}
 	section := head
+	if e.Type == event.NeedsMaintainer && e.Summary != "" {
+		section += "\n>📝 " + esc(Excerpt(e.Summary, ExcerptLen+100))
+	}
 	if ex := Excerpt(e.Body, ExcerptLen); ex != "" {
 		section += "\n>" + esc(ex)
 	}

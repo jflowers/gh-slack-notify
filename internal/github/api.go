@@ -218,3 +218,17 @@ func sinceQuery(since time.Time) url.Values {
 	}
 	return url.Values{"since": {since.UTC().Format(time.RFC3339)}}
 }
+
+// PRDiff fetches a PR's unified diff, cut off after 1 MiB.
+func (c *Client) PRDiff(ctx context.Context, repo string, n int) (string, error) {
+	var b []byte
+	hdr := http.Header{"Accept": {"application/vnd.github.diff"}}
+	_, err := c.do(ctx, http.MethodGet, c.url(fmt.Sprintf("/repos/%s/pulls/%d", repo, n), nil), nil, hdr, &b)
+	return string(b), err
+}
+
+// PRText fetches a PR's title and description.
+func (c *Client) PRText(ctx context.Context, repo string, n int) (title, body string, err error) {
+	is, err := c.Issue(ctx, repo, n)
+	return is.Title, is.Body, err
+}

@@ -32,6 +32,7 @@ import (
 	"github.com/jflowers/gh-slack-notify/internal/render"
 	"github.com/jflowers/gh-slack-notify/internal/slack"
 	"github.com/jflowers/gh-slack-notify/internal/state"
+	"github.com/jflowers/gh-slack-notify/internal/summary"
 )
 
 const usage = `gh-slack-notify — Slack notifications for GitHub activity
@@ -44,6 +45,7 @@ Commands:
   once [--dry-run] [--backfill 24h] [--all]
                                           run one poll cycle; --dry-run prints instead of sending
   explain <github-issue-or-pr-url>        show the events and rule decisions for one thread
+  summarize <github-pr-url>               print the AI summary a nudge about the PR would carry
   check                                   validate config and both tokens, open the DM
   validate                                check the config file only (no network)
   version                                 print the build version
@@ -136,6 +138,8 @@ func run(args []string, out io.Writer) error {
 		return cmdExplain(ctx, g, rest, out)
 	case "check":
 		return cmdCheck(ctx, g, rest, out)
+	case "summarize":
+		return cmdSummarize(ctx, g, rest, out)
 	case "validate":
 		cfg, err := config.Load(configPath(g))
 		if err != nil {
@@ -308,18 +312,20 @@ func newEngine(g globals, needState bool) (*engine.Engine, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	gh := github.New(cfg.GitHub.APIURL, tok)
+	p := g.statePath
+	if p == "" {
+		p = state.DefaultPath()
+	}
 	e := &engine.Engine{
-		Config: cfg,
-		GitHub: github.New(cfg.GitHub.APIURL, tok),
-		Now:    time.Now,
-		Log:    slog.Default(),
+		Config:     cfg,
+		GitHub:     gh,
+		Now:        time.Now,
+		Log:        slog.Default(),
+		Summarizer: &summary.Summarizer{GitHub: gh, Dir: filepath.Join(filepath.Dir(p), "summary")},
 	}
 	cleanup := func() {}
 	if needState {
-		p := g.statePath
-		if p == "" {
-			p = state.DefaultPath()
-		}
 		db, err := state.Open(p)
 		if err != nil {
 			return nil, nil, fmt.Errorf("state %s: %w", p, err)
@@ -457,7 +463,9 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 				return fmt.Errorf("github.user changed (%s → %s); restart instead", e.Config.GitHub.User, cfg.GitHub.User)
 			}
 			if cfg.GitHub.APIURL != e.Config.GitHub.APIURL {
-				e.GitHub = github.New(cfg.GitHub.APIURL, tok)
+				gh := github.New(cfg.GitHub.APIURL, tok)
+				e.GitHub = gh
+				e.Summarizer.(*summary.Summarizer).GitHub = gh
 			}
 			e.Config = cfg
 			sink.DMUser = cfg.Slack.DMUser
@@ -529,6 +537,34 @@ func parseThreadURL(s string) (repo string, n int, err error) {
 	}
 	n, _ = strconv.Atoi(m[3])
 	return m[1] + "/" + m[2], n, nil
+}
+
+// cmdSummarize prints the summary a nudge about a PR would carry.
+func cmdSummarize(ctx context.Context, g globals, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: summarize <github-pr-url | owner/repo#N>")
+	}
+	repo, n, err := parseThreadURL(args[0])
+	if err != nil {
+		return err
+	}
+	e, cleanup, err := newEngine(g, false)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	m := e.Config.Maintainer
+	if !m.Summary {
+		fmt.Fprintln(out, "(needs_maintainer.summary is off; nudges won't carry this)")
+	}
+	sctx, cancel := context.WithTimeout(ctx, m.SummaryTimeout.Duration)
+	defer cancel()
+	text, err := e.Summarizer.Summarize(sctx, repo, n, m.SummaryModel)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, text)
+	return nil
 }
 
 func cmdExplain(ctx context.Context, g globals, args []string, out io.Writer) error {
@@ -711,6 +747,13 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 		}
 		if m.AuthorSlackID == "" {
 			warn("needs_maintainer.author_slack_id is not set: nudges don't mention you")
+		}
+		if m.Summary {
+			if bin := summary.Binary(); filepath.IsAbs(bin) {
+				ok("nudge summaries run %s (not run now; try 'summarize <pr>')", bin)
+			} else {
+				fail("needs_maintainer.summary is on but opencode isn't installed (nudges go without a summary)")
+			}
 		}
 	}
 

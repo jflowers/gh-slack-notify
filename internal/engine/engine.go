@@ -86,6 +86,15 @@ type Engine struct {
 	Errors DeliveryErrors
 	Now    func() time.Time
 	Log    *slog.Logger
+	// Summarizer writes the PR summary in a nudge, when
+	// [needs_maintainer] summary is on; nil leaves summaries out.
+	Summarizer Summarizer
+}
+
+// Summarizer writes a short summary of a PR. model is the AI model to use,
+// "" for the default.
+type Summarizer interface {
+	Summarize(ctx context.Context, repo string, n int, model string) (string, error)
 }
 
 // Options tune one cycle.
@@ -349,6 +358,9 @@ func (e *Engine) Flush(ctx context.Context, rep *Report) error {
 		if it.q.Digest {
 			continue
 		}
+		if err := e.summarize(ctx, rep, it.q.ID, &it.ev); err != nil {
+			return e.finish(ctx, rep, err)
+		}
 		for _, route := range it.q.Routes {
 			var th Thread
 			if e.Config.Slack.ThreadByItem {
@@ -552,6 +564,36 @@ func (e *Engine) pollReviewRequests(ctx context.Context, tx *state.Tx, rep *Repo
 		}
 	}
 	return out
+}
+
+// summarize adds the PR summary to a nudge about to be sent, once: the
+// result, or the failure, is saved in the outbox payload, so a retry sends
+// the same text without asking again. A failed summary only leaves the
+// summary out. It runs here rather than in the cycle, so a slow agent
+// holds no transaction open.
+func (e *Engine) summarize(ctx context.Context, rep *Report, id string, ev *event.Event) error {
+	m := e.Config.Maintainer
+	if ev.Type != event.NeedsMaintainer || ev.Summarized || !m.Summary || e.Summarizer == nil {
+		return nil
+	}
+	sctx, cancel := context.WithTimeout(ctx, m.SummaryTimeout.Duration)
+	text, err := e.Summarizer.Summarize(sctx, ev.Repo, ev.Number, m.SummaryModel)
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err() // shutting down: try again next time
+	}
+	if err != nil {
+		e.log().Warn("no summary for nudge", "ref", ev.Ref(), "err", err)
+		rep.Warnings = append(rep.Warnings, ev.Ref()+": no summary: "+err.Error())
+	} else {
+		e.log().Info("summarized", "ref", ev.Ref(), "chars", len(text))
+	}
+	ev.Summary, ev.Summarized = text, true
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return e.DB.SetPayload(ctx, id, payload)
 }
 
 // pollReady checks the user's open PRs and emits ready_to_merge on the

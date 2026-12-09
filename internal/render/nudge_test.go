@@ -93,3 +93,17 @@ func rawJSON(v any) []byte {
 	_ = enc.Encode(v)
 	return buf.Bytes()
 }
+
+func TestNudgeSummary(t *testing.T) {
+	e := nudgeEvent("needs_maintainer:PR_1:1", "")
+	e.Summary = "Adds <!channel> support & fixes a bug."
+	_, blocks := Slack(e)
+	body := string(rawJSON(blocks))
+	if !strings.Contains(body, ">📝 Adds &lt;!channel&gt; support &amp; fixes a bug.") {
+		t.Errorf("want the summary quoted and escaped:\n%s", body)
+	}
+	_, blocks = Slack(nudgeEvent("needs_maintainer:PR_1:1", ""))
+	if strings.Contains(string(rawJSON(blocks)), "📝") {
+		t.Error("no summary, no summary line")
+	}
+}

@@ -77,6 +77,8 @@ type Event struct {
 	MergedVia   string // merged: "auto-merge" or "merge queue" when GitHub merged it later
 	Ping        string // needs_maintainer: Slack mention markup for who to ask, from config
 	AuthorPing  string // needs_maintainer: Slack mention markup for me, from config
+	Summary     string // needs_maintainer: a short AI summary of the PR, plain text
+	Summarized  bool   // needs_maintainer: a summary was tried (Summary may still be empty)
 	At          time.Time
 }
 

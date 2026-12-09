@@ -61,6 +61,15 @@ type Maintainer struct {
 	// RemindAfter is the least time between two nudges for the same PR,
 	// even if it leaves and re-enters the waiting state (default 24h).
 	RemindAfter Duration `toml:"remind_after"`
+	// Summary adds a short AI summary of the PR to each nudge, written by
+	// a headless opencode run (model keys from ~/.config/agent-env). A run
+	// that fails or times out leaves the summary out; the nudge still goes.
+	Summary bool `toml:"summary"`
+	// SummaryModel is the opencode model, provider/model; empty uses
+	// opencode's default.
+	SummaryModel string `toml:"summary_model"`
+	// SummaryTimeout bounds one summary run (default 3m).
+	SummaryTimeout Duration `toml:"summary_timeout"`
 }
 
 // Ping is the Slack markup that mentions the maintainers.
@@ -223,6 +232,9 @@ func Parse(text string) (*Config, error) {
 	if !md.IsDefined("needs_maintainer", "remind_after") {
 		c.Maintainer.RemindAfter.Duration = 24 * time.Hour
 	}
+	if c.Maintainer.SummaryTimeout.Duration == 0 {
+		c.Maintainer.SummaryTimeout.Duration = 3 * time.Minute
+	}
 	if c.GitHub.APIURL == "" {
 		c.GitHub.APIURL = "https://api.github.com"
 	}
@@ -272,6 +284,9 @@ func (c *Config) validate() error {
 	}
 	if c.Maintainer.RemindAfter.Duration < 0 {
 		add("needs_maintainer.remind_after must not be negative")
+	}
+	if c.Maintainer.SummaryTimeout.Duration < 0 {
+		add("needs_maintainer.summary_timeout must not be negative")
 	}
 	checkEvents := func(where string, ts []event.Type) {
 		for _, t := range ts {

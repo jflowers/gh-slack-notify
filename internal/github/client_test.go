@@ -405,3 +405,17 @@ func TestPRDetailsPagesReviewThreads(t *testing.T) {
 		t.Errorf("thread pages = %s", got)
 	}
 }
+
+func TestPRDiff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/x/y/pulls/3" || r.Header.Get("Accept") != "application/vnd.github.diff" {
+			t.Errorf("request %s accept %q", r.URL.Path, r.Header.Get("Accept"))
+		}
+		fmt.Fprint(w, "diff --git a/f b/f\n+new\n")
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL, "tok").PRDiff(context.Background(), "x/y", 3)
+	if err != nil || got != "diff --git a/f b/f\n+new\n" {
+		t.Fatalf("diff = %q, %v", got, err)
+	}
+}

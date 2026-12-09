@@ -11,11 +11,24 @@ import (
 // MaybeAwaitingMaintainer reports whether pr could be waiting only on a
 // maintainer's approval, so its merge details are worth fetching.
 func MaybeAwaitingMaintainer(pr github.PR) bool {
-	return !pr.Draft && !approved(pr) && pr.ChangesReqs == 0 && pr.ReviewDecision != "CHANGES_REQUESTED"
+	return !pr.Draft && !approved(pr) && !changesRequested(pr)
+}
+
+// changesRequested goes by GitHub's reviewDecision when branch protection
+// computes one: a change request GitHub ignores (say, from a reviewer
+// without write access) doesn't hold up the merge, so it doesn't hold up
+// the nudge. Without required reviews there is no decision, and any
+// reviewer's latest change request counts.
+func changesRequested(pr github.PR) bool {
+	if pr.ReviewDecision == "" {
+		return pr.ChangesReqs > 0
+	}
+	return pr.ReviewDecision == "CHANGES_REQUESTED"
 }
 
 // AwaitingMaintainer decides whether the only thing between pr and a merge
-// is an approval: not a draft, no change requests, no unresolved review
+// is an approval: not a draft, no change requests (as GitHub's
+// reviewDecision counts them, when it has one), no unresolved review
 // threads (some repos require them resolved, and an open question means
 // it's not the maintainers' move yet), no conflicts, required checks
 // green (or none required: checks the repo doesn't require can fail
@@ -28,7 +41,7 @@ func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
 		return NotReady, "draft"
 	case approved(pr):
 		return NotReady, "already approved"
-	case pr.ChangesReqs > 0 || pr.ReviewDecision == "CHANGES_REQUESTED":
+	case changesRequested(pr):
 		return NotReady, "changes requested"
 	case !pr.Detailed:
 		return Unknown, "merge details not fetched"

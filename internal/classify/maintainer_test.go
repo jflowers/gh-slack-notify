@@ -21,6 +21,12 @@ func TestAwaitingMaintainer(t *testing.T) {
 		{"already approved", func(p *github.PR) { p.ReviewDecision, p.MergeStateStatus = "APPROVED", "CLEAN" }, NotReady},
 		{"approved without protection", func(p *github.PR) { p.Approvals, p.MergeStateStatus = 1, "CLEAN" }, NotReady},
 		{"changes requested", func(p *github.PR) { p.ChangesReqs, p.MergeStateStatus = 1, "CLEAN" }, NotReady},
+		{"changes requested, per GitHub", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.ChangesReqs = "CHANGES_REQUESTED", "BLOCKED", 1
+		}, NotReady},
+		{"a change request GitHub ignores", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.ChangesReqs = "REVIEW_REQUIRED", "BLOCKED", 1
+		}, Ready},
 		{"conflicts", func(p *github.PR) { p.Mergeable, p.MergeStateStatus = "CONFLICTING", "DIRTY" }, NotReady},
 		{"checks failing", func(p *github.PR) {
 			p.ReviewDecision, p.MergeStateStatus, p.RequiredChecksState = "REVIEW_REQUIRED", "BLOCKED", "FAILURE"

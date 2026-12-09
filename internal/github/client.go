@@ -176,6 +176,15 @@ func (c *Client) once(ctx context.Context, method, rawURL string, body []byte, h
 		}
 		return r, ae
 	}
+	if raw, ok := out.(*[]byte); ok {
+		// A raw body (a diff), read up to maxRaw bytes; the rest is dropped.
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxRaw))
+		if err != nil {
+			return r, err
+		}
+		*raw = b
+		return r, nil
+	}
 	if out != nil {
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 			return r, &decodeError{fmt.Errorf("%s: decode: %w", req.URL.Path, err)}
@@ -183,6 +192,9 @@ func (c *Client) once(ctx context.Context, method, rawURL string, body []byte, h
 	}
 	return r, nil
 }
+
+// maxRaw caps a raw response body, such as a PR's diff.
+const maxRaw = 1 << 20
 
 func apiMessage(status int, b []byte) string {
 	var m struct {

@@ -154,6 +154,13 @@ func (d *DB) Delivered(ctx context.Context, id, route, channel, ts, failure stri
 	return err
 }
 
+// SetPayload replaces id's outbox payload, e.g. with a summary added, so
+// a retry sends what the first attempt would have.
+func (d *DB) SetPayload(ctx context.Context, id string, payload []byte) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE events SET payload = ? WHERE id = ?`, string(payload), id)
+	return err
+}
+
 // Done takes id out of the outbox.
 func (d *DB) Done(ctx context.Context, id, lastErr string) error {
 	_, err := d.db.ExecContext(ctx, `UPDATE events SET pending = 0, last_error = ? WHERE id = ?`, lastErr, id)

@@ -110,7 +110,8 @@ func TestNeedsMaintainerConfig(t *testing.T) {
 			t.Fatal("needs_maintainer must not be on by default")
 		}
 	}
-	if c.Maintainer.RemindAfter.Duration != 24*time.Hour || c.Maintainer.Ping() != "@maintainers" {
+	if c.Maintainer.RemindAfter.Duration != 24*time.Hour || c.Maintainer.Ping() != "@maintainers" ||
+		c.Maintainer.Summary || c.Maintainer.SummaryTimeout.Duration != 3*time.Minute {
 		t.Fatalf("defaults: %+v %q", c.Maintainer, c.Maintainer.Ping())
 	}
 	c, err = Parse(`[github]
@@ -134,7 +135,7 @@ notify = true
 	if c.Maintainer.RemindAfter.Duration != 0 || !c.MayNotify(event.NeedsMaintainer) {
 		t.Fatalf("remind_after 0 kept, rule enables it: %+v", c.Maintainer)
 	}
-	for _, bad := range []string{`mention_group = "fullsend"`, `mention_name = "a b"`, `remind_after = "-1h"`} {
+	for _, bad := range []string{`mention_group = "fullsend"`, `mention_name = "a b"`, `remind_after = "-1h"`, `summary_timeout = "-1m"`} {
 		if _, err := Parse("[github]\nuser = \"jflowers\"\n[needs_maintainer]\n" + bad + "\n"); err == nil {
 			t.Errorf("%s should be rejected", bad)
 		}
