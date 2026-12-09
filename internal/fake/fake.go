@@ -29,6 +29,9 @@ type GitHub struct {
 	Merges      []github.MergedPR      // the user's merged PRs
 	MergedSince []time.Time            // the since of each MergedPRs call
 	Errs        map[string]error       // key → error returned by Issue()
+	Required    map[string][]string    // "owner/name@branch" → required check names
+	RequiredErr error                  // returned by RequiredChecks
+	RequiredN   int                    // RequiredChecks calls
 	Calls       int
 }
 
@@ -181,4 +184,15 @@ func (g *GitHub) MergedPRs(_ context.Context, _ string, since time.Time) ([]gith
 		}
 	}
 	return out, nil
+}
+
+// RequiredChecks returns Required[repo@branch].
+func (g *GitHub) RequiredChecks(_ context.Context, repo, branch string) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.RequiredN++
+	if g.RequiredErr != nil {
+		return nil, g.RequiredErr
+	}
+	return g.Required[repo+"@"+branch], nil
 }

@@ -33,7 +33,20 @@ type PR struct {
 	// EXPECTED (a required status hasn't reported yet), or "" (none
 	// required). Past 100 checks it falls back to ChecksState.
 	RequiredChecksState string
-	HeadSHA             string
+	// ChecksRunning counts checks of any kind, required or not, that are
+	// still queued or running. Past 100 checks it is 1 while the whole
+	// rollup is PENDING, else 0.
+	ChecksRunning int
+	// CheckNames are the names of the checks that exist so far (CheckRun
+	// names and StatusContext contexts), nil past 100 checks.
+	CheckNames []string
+	// MissingRequired lists required checks (by the repo's rules for
+	// BaseRef) that haven't appeared yet: a job GitHub creates only once
+	// the jobs it needs have finished leaves no trace until then. The
+	// engine fills it in; MyOpenPRs doesn't.
+	MissingRequired []string
+	BaseRef         string
+	HeadSHA         string
 	// UnresolvedThreads counts open review threads (any author). Past the
 	// first 100 threads, the rest are read only while none is open yet,
 	// so a busy PR may undercount, but never counts 0 wrongly. A PR with
@@ -63,11 +76,11 @@ const myPRsQuery = `query($q: String!, $after: String) {
 // variable holding its ID: isRequired needs the PR, and can't take it from
 // the node it sits in, so each PR gets its own aliased node and variable.
 const prDetailFields = `... on PullRequest {
-      id mergeable mergeStateStatus headRefOid
+      id mergeable mergeStateStatus headRefOid baseRefName
       commits(last: 1) { nodes { commit { statusCheckRollup { state
         contexts(first: 100) { pageInfo { hasNextPage } nodes {
-          ... on CheckRun { status conclusion isRequired(pullRequestId: $%[1]s) }
-          ... on StatusContext { state isRequired(pullRequestId: $%[1]s) }
+          ... on CheckRun { name status conclusion isRequired(pullRequestId: $%[1]s) }
+          ... on StatusContext { context state isRequired(pullRequestId: $%[1]s) }
         } }
       } } } }
       reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
@@ -232,6 +245,8 @@ type checkRollup struct {
 			HasNextPage bool `json:"hasNextPage"`
 		} `json:"pageInfo"`
 		Nodes []struct {
+			Name       string `json:"name"`       // CheckRun
+			Context    string `json:"context"`    // StatusContext
 			Status     string `json:"status"`     // CheckRun
 			Conclusion string `json:"conclusion"` // CheckRun
 			State      string `json:"state"`      // StatusContext
@@ -285,12 +300,54 @@ func (r *checkRollup) required() string {
 	return worst
 }
 
+// names lists the checks that exist, or nil past 100 (can't see them all).
+func (r *checkRollup) names() []string {
+	if r == nil || r.Contexts.PageInfo.HasNextPage {
+		return nil
+	}
+	var out []string
+	for _, c := range r.Contexts.Nodes {
+		if c.Name != "" {
+			out = append(out, c.Name)
+		} else if c.Context != "" {
+			out = append(out, c.Context)
+		}
+	}
+	return out
+}
+
+// running counts the checks, required or not, that haven't finished.
+func (r *checkRollup) running() int {
+	if r == nil {
+		return 0
+	}
+	if r.Contexts.PageInfo.HasNextPage {
+		if r.State == "PENDING" {
+			return 1
+		}
+		return 0
+	}
+	n := 0
+	for _, c := range r.Contexts.Nodes {
+		switch {
+		case c.Status != "": // CheckRun
+			if c.Status != "COMPLETED" {
+				n++
+			}
+		case c.State == "PENDING" || c.State == "EXPECTED": // StatusContext
+			n++
+		}
+	}
+	return n
+}
+
 func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[string]int) error {
 	type node struct {
 		ID               string `json:"id"`
 		Mergeable        string `json:"mergeable"`
 		MergeStateStatus string `json:"mergeStateStatus"`
 		HeadRefOid       string `json:"headRefOid"`
+		BaseRefName      string `json:"baseRefName"`
 		Commits          struct {
 			Nodes []struct {
 				Commit struct {
@@ -316,10 +373,11 @@ func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[
 		}
 		p := &out[i]
 		p.Detailed = true
-		p.Mergeable, p.MergeStateStatus, p.HeadSHA = n.Mergeable, n.MergeStateStatus, n.HeadRefOid
+		p.Mergeable, p.MergeStateStatus, p.HeadSHA, p.BaseRef = n.Mergeable, n.MergeStateStatus, n.HeadRefOid, n.BaseRefName
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
 			r := n.Commits.Nodes[0].Commit.StatusCheckRollup
-			p.ChecksState, p.RequiredChecksState = r.State, r.required()
+			p.ChecksState, p.RequiredChecksState, p.ChecksRunning = r.State, r.required(), r.running()
+			p.CheckNames = r.names()
 		}
 		p.UnresolvedThreads = n.ReviewThreads.unresolved()
 		if p.UnresolvedThreads == 0 && n.ReviewThreads.PageInfo.HasNextPage {

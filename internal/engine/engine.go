@@ -44,7 +44,11 @@ type GitHub interface {
 	MyOpenPRs(ctx context.Context, login string, detail func(github.PR) bool) ([]github.PR, error)
 	ReviewRequests(ctx context.Context, login string, teams bool) ([]github.ReviewRequest, error)
 	MergedPRs(ctx context.Context, login string, since time.Time) ([]github.MergedPR, error)
+	RequiredChecks(ctx context.Context, repo, branch string) ([]string, error)
 }
+
+// RequiredTTL is how long a repo branch's required check names are cached.
+const RequiredTTL = time.Hour
 
 // RouteError is a delivery that failed permanently on one route.
 type RouteError struct {
@@ -79,13 +83,16 @@ const MaxBackoff = 10 * time.Minute
 
 // Engine holds the long-lived pieces of the notifier.
 type Engine struct {
-	Config *config.Config
-	GitHub GitHub
-	DB     *state.DB
-	Sink   Sink // nil only with Options.DryRun
-	Errors DeliveryErrors
-	Now    func() time.Time
-	Log    *slog.Logger
+	Config   *config.Config
+	GitHub   GitHub
+	DB       *state.DB
+	Sink     Sink // nil only with Options.DryRun
+	Errors   DeliveryErrors
+	Now      func() time.Time
+	Log      *slog.Logger
+	reqMu    sync.Mutex
+	required map[string]requiredChecks // "owner/name@branch"
+
 	// Summarizer writes the PR summary in a nudge, when
 	// [needs_maintainer] summary is on; nil leaves summaries out.
 	Summarizer Summarizer
@@ -596,6 +603,54 @@ func (e *Engine) summarize(ctx context.Context, rep *Report, id string, ev *even
 	return e.DB.SetPayload(ctx, id, payload)
 }
 
+type requiredChecks struct {
+	names []string
+	err   error
+	at    time.Time
+}
+
+// awaitingMaintainer is classify.AwaitingMaintainer, plus the one thing it
+// can't see: a required check that hasn't appeared yet. GitHub creates a
+// job only once the jobs it needs have finished, so until then a required
+// job (say, a matrix's summary) leaves no trace on the PR. The names come
+// from the repo's rules, cached for RequiredTTL, and are read only for a PR
+// that would otherwise be nudged. If they can't be read, the PR is judged
+// by the checks it has, as before.
+func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR) (classify.Readiness, string) {
+	r, why := classify.AwaitingMaintainer(pr, e.readyRules())
+	if r != classify.Ready || pr.BaseRef == "" || pr.CheckNames == nil {
+		return r, why
+	}
+	key := pr.Repo + "@" + pr.BaseRef
+	e.reqMu.Lock()
+	rc, ok := e.required[key]
+	e.reqMu.Unlock()
+	if !ok || e.Now().Sub(rc.at) >= RequiredTTL {
+		rc.names, rc.err = e.GitHub.RequiredChecks(ctx, pr.Repo, pr.BaseRef)
+		rc.at = e.Now()
+		if rc.err != nil {
+			e.log().Warn("can't read required checks; judging by the checks present", "repo", pr.Repo, "branch", pr.BaseRef, "err", rc.err)
+		}
+		e.reqMu.Lock()
+		if e.required == nil {
+			e.required = map[string]requiredChecks{}
+		}
+		e.required[key] = rc
+		e.reqMu.Unlock()
+	}
+	have := map[string]bool{}
+	for _, n := range pr.CheckNames {
+		have[n] = true
+	}
+	pr.MissingRequired = nil
+	for _, n := range rc.names {
+		if !have[n] {
+			pr.MissingRequired = append(pr.MissingRequired, n)
+		}
+	}
+	return classify.AwaitingMaintainer(pr, e.readyRules())
+}
+
 // pollReady checks the user's open PRs and emits ready_to_merge on the
 // transition into ready. quietFirstSight suppresses PRs that are already
 // ready the first time the notifier ever runs.
@@ -641,7 +696,7 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 		rep.Warnings = append(rep.Warnings, err.Error())
 	}
 	if nudge {
-		out = append(out, e.nudgeMaintainers(tx, rep, prs, quietFirstSight, now)...)
+		out = append(out, e.nudgeMaintainers(ctx, tx, rep, prs, quietFirstSight, now)...)
 	}
 	return out
 }
@@ -654,7 +709,7 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 // they get the reminder after remind_after instead. A nudge that falls in
 // its quiet hours waits for them to end, rather than joining the digest
 // (digests mention no one, and the nudge would then remind at night too).
-func (e *Engine) nudgeMaintainers(tx *state.Tx, rep *Report, prs []github.PR, quietFirstSight bool, now time.Time) []event.Event {
+func (e *Engine) nudgeMaintainers(ctx context.Context, tx *state.Tx, rep *Report, prs []github.PR, quietFirstSight bool, now time.Time) []event.Event {
 	const initKey = "needs_maintainer_initialized"
 	if v, err := tx.Get(initKey); err != nil {
 		rep.Warnings = append(rep.Warnings, "needs_maintainer: "+err.Error())
@@ -665,7 +720,6 @@ func (e *Engine) nudgeMaintainers(tx *state.Tx, rep *Report, prs []github.PR, qu
 			rep.Warnings = append(rep.Warnings, err.Error())
 		}
 	}
-	rr := e.readyRules()
 	remind := e.Config.Maintainer.RemindAfter.Duration
 	var out []event.Event
 	for _, pr := range prs {
@@ -675,7 +729,7 @@ func (e *Engine) nudgeMaintainers(tx *state.Tx, rep *Report, prs []github.PR, qu
 			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
 			continue
 		}
-		r, why := classify.AwaitingMaintainer(pr, rr)
+		r, why := e.awaitingMaintainer(ctx, pr)
 		due := !known || (remind > 0 && now.Sub(last) >= remind)
 		switch {
 		case r == classify.Ready && due && !(quietFirstSight && !known):

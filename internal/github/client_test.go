@@ -419,3 +419,22 @@ func TestPRDiff(t *testing.T) {
 		t.Fatalf("diff = %q, %v", got, err)
 	}
 }
+
+func TestRequiredChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/x/y/rules/branches/main":
+			fmt.Fprint(w, `[{"type":"pull_request"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"semgrep"},{"context":"behaviour-github-emulator"}]}}]`)
+		case "/repos/x/y/branches/main":
+			fmt.Fprint(w, `{"protection":{"required_status_checks":{"contexts":["semgrep","ci/legacy"]}}}`)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL, "tok").RequiredChecks(context.Background(), "x/y", "main")
+	if err != nil || strings.Join(got, ",") != "semgrep,behaviour-github-emulator,ci/legacy" {
+		t.Fatalf("required = %v, %v", got, err)
+	}
+}

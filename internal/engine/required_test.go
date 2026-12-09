@@ -1,0 +1,51 @@
+package engine
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jflowers/gh-slack-notify/internal/github"
+)
+
+// fullsend-ai/fullsend#10257: three required checks done, the fourth (a
+// matrix's summary job) not created yet.
+func TestNudgeWaitsForRequiredCheckToAppear(t *testing.T) {
+	h := newHarness(t, nudgeCfg)
+	h.gh.Required = map[string][]string{"fullsend-ai/fullsend@main": {"behaviour", "behaviour-github-emulator", "playback", "semgrep"}}
+	h.cycle(Options{}) // first run
+	p := waiting("PR_1", 2)
+	p.BaseRef, p.CheckNames = "main", []string{"behaviour", "playback", "semgrep", "behaviour-github-emulator (f)"}
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 0 {
+		t.Fatalf("a required check hasn't appeared: no nudge, got %v", got)
+	}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if h.gh.RequiredN != 1 {
+		t.Fatalf("required checks read %d times, want 1 (cached)", h.gh.RequiredN)
+	}
+	p.CheckNames = append(p.CheckNames, "behaviour-github-emulator")
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 1 {
+		t.Fatalf("all required checks there and green: want a nudge, got %v", got)
+	}
+}
+
+func TestNudgeWhenRequiredChecksUnreadable(t *testing.T) {
+	h := newHarness(t, nudgeCfg)
+	h.gh.RequiredErr = errors.New("403")
+	h.cycle(Options{})
+	p := waiting("PR_1", 2)
+	p.BaseRef, p.CheckNames = "main", []string{"semgrep"}
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 1 {
+		t.Fatalf("unreadable rules: judge by the checks present, got %v", got)
+	}
+}

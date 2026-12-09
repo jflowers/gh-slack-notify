@@ -65,7 +65,7 @@ func (e *Engine) Explain(ctx context.Context, repo string, n int) (Explanation, 
 		info.Outcome = Outcome{Event: ev, Decision: rules.Evaluate(e.Config, ev)}
 		ex.Ready = info
 
-		r, why = classify.AwaitingMaintainer(pr, e.readyRules())
+		r, why = e.awaitingMaintainer(ctx, pr)
 		aw := &ReadyInfo{Why: why, Assessed: true, State: map[classify.Readiness]string{
 			classify.Ready: "waiting only on a maintainer", classify.NotReady: "no", classify.Unknown: "unknown"}[r]}
 		nev := classify.NeedsMaintainerEvent(pr, e.Config.GitHub.User, e.Config.Maintainer.Ping(), e.Config.Maintainer.AuthorPing(), e.Now())

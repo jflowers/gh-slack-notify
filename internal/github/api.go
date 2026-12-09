@@ -232,3 +232,50 @@ func (c *Client) PRText(ctx context.Context, repo string, n int) (title, body st
 	is, err := c.Issue(ctx, repo, n)
 	return is.Title, is.Body, err
 }
+
+// RequiredChecks lists the status checks a PR into branch must pass, by
+// name: from the rulesets that apply to it, and from classic branch
+// protection, as far as the token can read them. Neither needs admin.
+func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) ([]string, error) {
+	var rules []struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			Checks []struct {
+				Context string `json:"context"`
+			} `json:"required_status_checks"`
+		} `json:"parameters"`
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	path := fmt.Sprintf("/repos/%s/rules/branches/%s", repo, url.PathEscape(branch))
+	if _, err := c.get(ctx, path, url.Values{"per_page": {"100"}}, &rules); err != nil {
+		return nil, err
+	}
+	for _, r := range rules {
+		if r.Type == "required_status_checks" {
+			for _, ch := range r.Parameters.Checks {
+				add(ch.Context)
+			}
+		}
+	}
+	var br struct {
+		Protection struct {
+			RequiredStatusChecks struct {
+				Contexts []string `json:"contexts"`
+			} `json:"required_status_checks"`
+		} `json:"protection"`
+	}
+	if _, err := c.get(ctx, fmt.Sprintf("/repos/%s/branches/%s", repo, url.PathEscape(branch)), nil, &br); err != nil {
+		return nil, err
+	}
+	for _, name := range br.Protection.RequiredStatusChecks.Contexts {
+		add(name)
+	}
+	return out, nil
+}

@@ -180,7 +180,24 @@ my open PRs waits only on an approval:
   required). Only checks with `isRequired` count, so an optional check
   failing doesn't hold the nudge back; a required status that hasn't
   reported yet (rollup `EXPECTED`) does. A PR with over 100 checks falls
-  back to the whole rollup; and
+  back to the whole rollup;
+- every required check present. GitHub creates an Actions job only once
+  the jobs it `needs` have finished, so a required job such as a matrix's
+  summary leaves no trace until then: on fullsend-ai/fullsend#10257 the
+  required `behaviour-github-emulator` appeared 13 minutes after the PR
+  opened, and failed. The required names come from the repo's rules for
+  the PR's base branch (`GET /repos/{o}/{r}/rules/branches/{b}`, plus
+  classic protection from `GET /repos/{o}/{r}/branches/{b}`; neither needs
+  admin), read only for a PR that would otherwise be nudged and cached per
+  repo and branch for an hour. A name with no check by that name yet holds
+  the nudge. If the rules can't be read, the PR is judged by the checks it
+  has (logged once an hour);
+- no check of any kind, required or not, still queued or running (or, past
+  100 checks, a rollup that isn't `PENDING`). A finished optional check
+  may have failed, but maintainers aren't asked while CI is still under
+  way: fullsend-ai/fullsend#10257 was nudged 90 s after it opened, once
+  its three required checks were done, with 18 other checks still running
+  and one already failed; and
 - `reviewDecision == REVIEW_REQUIRED` with `mergeStateStatus == BLOCKED`
   (branch protection wants a review), or `reviewDecision` null with
   `mergeStateStatus == CLEAN` while `[ready_to_merge] require_approval` is on.

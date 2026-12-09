@@ -2,6 +2,7 @@ package classify
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jflowers/gh-slack-notify/internal/event"
@@ -32,7 +33,10 @@ func changesRequested(pr github.PR) bool {
 // threads (some repos require them resolved, and an open question means
 // it's not the maintainers' move yet), no conflicts, required checks
 // green (or none required: checks the repo doesn't require can fail
-// without holding up a merge), and either branch protection blocking it for a required
+// without holding up a merge) with none of them yet to appear, no check of any kind still queued or
+// running (so maintainers aren't asked while CI is still under way, even
+// once the required checks are done), and either branch protection
+// blocking it for a required
 // review, or (without required reviews) no approval yet while the
 // ready_to_merge rules ask for one.
 func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
@@ -51,6 +55,10 @@ func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
 		return NotReady, "mergeable=" + pr.Mergeable
 	case pr.RequiredChecksState != "" && pr.RequiredChecksState != "SUCCESS":
 		return NotReady, "required checks " + pr.RequiredChecksState
+	case len(pr.MissingRequired) > 0:
+		return NotReady, "required check(s) not started yet: " + strings.Join(pr.MissingRequired, ", ")
+	case pr.ChecksRunning > 0:
+		return NotReady, fmt.Sprintf("%d check(s) still running", pr.ChecksRunning)
 	case pr.UnresolvedThreads > 0:
 		return NotReady, fmt.Sprintf("%d unresolved review thread(s)", pr.UnresolvedThreads)
 	case pr.ReviewDecision == "REVIEW_REQUIRED" && pr.MergeStateStatus == "BLOCKED":

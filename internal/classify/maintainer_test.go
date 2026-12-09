@@ -41,6 +41,14 @@ func TestAwaitingMaintainer(t *testing.T) {
 			p.ReviewDecision, p.MergeStateStatus, p.RequiredChecksState = "REVIEW_REQUIRED", "BLOCKED", "EXPECTED"
 		}, NotReady},
 		{"checks running", func(p *github.PR) { p.MergeStateStatus, p.RequiredChecksState = "CLEAN", "PENDING" }, NotReady},
+		// fullsend-ai/fullsend#10257: required checks done 90 s after opening,
+		// most of CI (optional) still running, one optional check already failed.
+		{"required checks done, optional ones still running", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.ChecksState, p.ChecksRunning = "REVIEW_REQUIRED", "BLOCKED", "FAILURE", 18
+		}, NotReady},
+		{"a required check not started yet", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.MissingRequired = "REVIEW_REQUIRED", "BLOCKED", []string{"behaviour-github-emulator"}
+		}, NotReady},
 		{"behind base", func(p *github.PR) { p.ReviewDecision, p.MergeStateStatus = "REVIEW_REQUIRED", "BEHIND" }, NotReady},
 		{"still computing", func(p *github.PR) { p.Mergeable = "UNKNOWN" }, Unknown},
 		{"no details", func(p *github.PR) { p.Detailed, p.MergeStateStatus = false, "CLEAN" }, Unknown},
