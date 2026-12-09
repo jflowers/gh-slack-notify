@@ -28,7 +28,7 @@ route = ["webhook:fullsend"]
 
 func waiting(id string, n int) github.PR {
 	return github.PR{ID: id, Repo: "fullsend-ai/fullsend", Number: n, Title: "Add a thing",
-		Mergeable: "MERGEABLE", MergeStateStatus: "BLOCKED", ReviewDecision: "REVIEW_REQUIRED", ChecksState: "SUCCESS"}
+		Mergeable: "MERGEABLE", MergeStateStatus: "BLOCKED", ReviewDecision: "REVIEW_REQUIRED", RequiredChecksState: "SUCCESS"}
 }
 
 func nudgesIn(ids []string) []string {
@@ -53,12 +53,12 @@ func TestNeedsMaintainer(t *testing.T) {
 	}
 
 	p := waiting("PR_1", 2)
-	p.ChecksState = "PENDING"
+	p.RequiredChecksState = "PENDING"
 	h.gh.PRs = []github.PR{old, p}
 	if got := step(time.Minute); len(got) != 0 {
 		t.Fatalf("checks still running: %v", got)
 	}
-	p.ChecksState = "SUCCESS"
+	p.RequiredChecksState = "SUCCESS"
 	h.gh.PRs = []github.PR{old, p}
 	if got := step(time.Minute); len(got) != 1 || !strings.HasPrefix(got[0], "needs_maintainer:PR_1:") {
 		t.Fatalf("green and blocked only on review should nudge once: %v", got)
@@ -69,10 +69,10 @@ func TestNeedsMaintainer(t *testing.T) {
 
 	// A new push sends it back through CI; turning green again within
 	// remind_after doesn't nudge twice.
-	p.ChecksState = "PENDING"
+	p.RequiredChecksState = "PENDING"
 	h.gh.PRs = []github.PR{old, p}
 	step(time.Minute)
-	p.ChecksState = "SUCCESS"
+	p.RequiredChecksState = "SUCCESS"
 	h.gh.PRs = []github.PR{old, p}
 	if got := step(time.Minute); len(got) != 0 {
 		t.Fatalf("re-entering within remind_after must not re-nudge: %v", got)

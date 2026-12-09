@@ -172,7 +172,11 @@ my open PRs waits only on an approval:
   threads (from anyone, bots included: repos like fullsend-ai/fullsend
   require them resolved, and GitHub reports that block as `BLOCKED` just
   like a missing review),
-- `mergeable == MERGEABLE` and checks `SUCCESS` (or none), and
+- `mergeable == MERGEABLE` and the required checks green (or none
+  required). Only checks with `isRequired` count, so an optional check
+  failing doesn't hold the nudge back; a required status that hasn't
+  reported yet (rollup `EXPECTED`) does. A PR with over 100 checks falls
+  back to the whole rollup; and
 - `reviewDecision == REVIEW_REQUIRED` with `mergeStateStatus == BLOCKED`
   (branch protection wants a review), or `reviewDecision` null with
   `mergeStateStatus == CLEAN` while `[ready_to_merge] require_approval` is on.

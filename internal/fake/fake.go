@@ -141,6 +141,7 @@ func (g *GitHub) MyOpenPRs(_ context.Context, _ string, detail func(github.PR) b
 	for i := range out { // mimic the client: details only where asked
 		if detail == nil || !detail(out[i]) {
 			out[i].Detailed, out[i].Mergeable, out[i].MergeStateStatus, out[i].ChecksState, out[i].HeadSHA = false, "", "", "", ""
+			out[i].RequiredChecksState = ""
 		} else {
 			out[i].Detailed = true
 		}

@@ -112,14 +112,19 @@ func TestMyOpenPRs(t *testing.T) {
 			Variables map[string]any `json:"variables"`
 		}
 		_ = json.Unmarshal(b, &req)
-		if strings.Contains(req.Query, "nodes(ids:") {
+		if strings.Contains(req.Query, "p0: node(id: $id0)") {
 			details++
-			ids := req.Variables["ids"].([]any)
-			if len(ids) != 1 || ids[0] != "PR_1" {
-				t.Errorf("details requested for %v, want only PR_1", ids)
+			if len(req.Variables) != 1 || req.Variables["id0"] != "PR_1" {
+				t.Errorf("details requested for %v, want only PR_1", req.Variables)
 			}
-			fmt.Fprint(w, `{"data":{"nodes":[{"id":"PR_1","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc",
-			  "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}]}}`)
+			if !strings.Contains(req.Query, "isRequired(pullRequestId: $id0)") {
+				t.Errorf("isRequired not asked of PR_1: %s", req.Query)
+			}
+			fmt.Fprint(w, `{"data":{"p0":{"id":"PR_1","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","headRefOid":"abc",
+			  "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[
+			    {"status":"COMPLETED","conclusion":"SUCCESS","isRequired":true},
+			    {"status":"COMPLETED","conclusion":"FAILURE","isRequired":false},
+			    {"state":"SUCCESS","isRequired":true}]}}}}]}}}}`)
 			return
 		}
 		searches++
@@ -145,7 +150,7 @@ func TestMyOpenPRs(t *testing.T) {
 	if searches != 2 || details != 1 || len(prs) != 2 {
 		t.Fatalf("searches=%d details=%d prs=%+v", searches, details, prs)
 	}
-	if p := prs[0]; !p.Detailed || p.ChecksState != "SUCCESS" || p.Labels[0] != "docs" || p.Approvals != 2 || p.MergeStateStatus != "CLEAN" {
+	if p := prs[0]; !p.Detailed || p.ChecksState != "FAILURE" || p.RequiredChecksState != "SUCCESS" || p.Labels[0] != "docs" || p.Approvals != 2 || p.MergeStateStatus != "BLOCKED" {
 		t.Errorf("pr0 = %+v", p)
 	}
 	if p := prs[1]; p.Detailed || p.ChangesReqs != 1 {
@@ -368,9 +373,9 @@ func TestPRDetailsPagesReviewThreads(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
 			  {"id":"PR_A","number":1,"repository":{"nameWithOwner":"o/r"}},
 			  {"id":"PR_B","number":2,"repository":{"nameWithOwner":"o/r"}}]}}}`)
-		case strings.Contains(req.Query, "nodes(ids:"):
+		case strings.Contains(req.Query, "p0: node(id: $id0)"):
 			page := `{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[` + resolved(100) + `]}`
-			fmt.Fprintf(w, `{"data":{"nodes":[{"id":"PR_A","reviewThreads":%s},{"id":"PR_B","reviewThreads":%s}]}}`, page, page)
+			fmt.Fprintf(w, `{"data":{"p0":{"id":"PR_A","reviewThreads":%s},"p1":{"id":"PR_B","reviewThreads":%s}}}`, page, page)
 		case strings.Contains(req.Query, "node(id:"):
 			id, after := req.Variables["id"].(string), req.Variables["after"].(string)
 			pages = append(pages, id+"@"+after)

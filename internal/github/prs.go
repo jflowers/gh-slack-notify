@@ -11,7 +11,7 @@ import (
 //
 // Fetching mergeability is slow (GitHub computes it per PR), so MyOpenPRs
 // fetches it only for PRs the caller asks about; the rest have Detailed=false
-// and empty Mergeable/MergeStateStatus/ChecksState/HeadSHA.
+// and empty Mergeable/MergeStateStatus/ChecksState/RequiredChecksState/HeadSHA.
 type PR struct {
 	ID             string // GraphQL node ID
 	Repo           string
@@ -28,7 +28,12 @@ type PR struct {
 	Mergeable        string // MERGEABLE, CONFLICTING, UNKNOWN
 	MergeStateStatus string // CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, HAS_HOOKS, DRAFT, UNKNOWN
 	ChecksState      string // SUCCESS, FAILURE, PENDING, ERROR, EXPECTED, or "" (no checks)
-	HeadSHA          string
+	// RequiredChecksState is like ChecksState, but counts only the checks
+	// branch protection or rulesets require: SUCCESS, FAILURE, PENDING,
+	// EXPECTED (a required status hasn't reported yet), or "" (none
+	// required). Past 100 checks it falls back to ChecksState.
+	RequiredChecksState string
+	HeadSHA             string
 	// UnresolvedThreads counts open review threads (any author). Past the
 	// first 100 threads, the rest are read only while none is open yet,
 	// so a busy PR may undercount, but never counts 0 wrongly. A PR with
@@ -54,15 +59,33 @@ const myPRsQuery = `query($q: String!, $after: String) {
   }
 }`
 
-const prDetailQuery = `query($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    ... on PullRequest {
+// prDetailFields are the merge details read for one PR. %[1]s names the
+// variable holding its ID: isRequired needs the PR, and can't take it from
+// the node it sits in, so each PR gets its own aliased node and variable.
+const prDetailFields = `... on PullRequest {
       id mergeable mergeStateStatus headRefOid
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state
+        contexts(first: 100) { pageInfo { hasNextPage } nodes {
+          ... on CheckRun { status conclusion isRequired(pullRequestId: $%[1]s) }
+          ... on StatusContext { state isRequired(pullRequestId: $%[1]s) }
+        } }
+      } } } }
       reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
-    }
-  }
-}`
+    }`
+
+// prDetailQuery reads the merge details of n PRs, given as $id0..$id<n-1>,
+// into p0..p<n-1>.
+func prDetailQuery(n int) string {
+	var vars, body strings.Builder
+	for i := range n {
+		if i > 0 {
+			vars.WriteString(", ")
+		}
+		fmt.Fprintf(&vars, "$id%d: ID!", i)
+		fmt.Fprintf(&body, "  p%d: node(id: $id%d) { %s }\n", i, i, fmt.Sprintf(prDetailFields, fmt.Sprintf("id%d", i)))
+	}
+	return "query(" + vars.String() + ") {\n" + body.String() + "}"
+}
 
 // prThreadsQuery reads further pages of one PR's review threads.
 const prThreadsQuery = `query($id: ID!, $after: String) {
@@ -202,38 +225,101 @@ func (c *Client) MyOpenPRs(ctx context.Context, login string, detail func(PR) bo
 	return out, nil
 }
 
-func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[string]int) error {
-	var data struct {
+type checkRollup struct {
+	State    string `json:"state"`
+	Contexts struct {
+		PageInfo struct {
+			HasNextPage bool `json:"hasNextPage"`
+		} `json:"pageInfo"`
 		Nodes []struct {
-			ID               string `json:"id"`
-			Mergeable        string `json:"mergeable"`
-			MergeStateStatus string `json:"mergeStateStatus"`
-			HeadRefOid       string `json:"headRefOid"`
-			Commits          struct {
-				Nodes []struct {
-					Commit struct {
-						StatusCheckRollup *struct {
-							State string `json:"state"`
-						} `json:"statusCheckRollup"`
-					} `json:"commit"`
-				} `json:"nodes"`
-			} `json:"commits"`
-			ReviewThreads threadPage `json:"reviewThreads"`
+			Status     string `json:"status"`     // CheckRun
+			Conclusion string `json:"conclusion"` // CheckRun
+			State      string `json:"state"`      // StatusContext
+			IsRequired bool   `json:"isRequired"`
 		} `json:"nodes"`
+	} `json:"contexts"`
+}
+
+// required sums up the required checks: FAILURE if any failed, else
+// PENDING if any hasn't finished, else SUCCESS; "" if none is required.
+func (r *checkRollup) required() string {
+	if r == nil {
+		return ""
 	}
-	if err := c.GraphQL(ctx, prDetailQuery, map[string]any{"ids": ids}, &data); err != nil {
+	if r.Contexts.PageInfo.HasNextPage {
+		return r.State // too many to read them all: judge by every check
+	}
+	rank := map[string]int{"": 0, "SUCCESS": 1, "PENDING": 2, "FAILURE": 3}
+	worst := ""
+	for _, c := range r.Contexts.Nodes {
+		if !c.IsRequired {
+			continue
+		}
+		var s string
+		switch {
+		case c.Status != "" && c.Status != "COMPLETED":
+			s = "PENDING"
+		case c.Status != "": // a finished CheckRun
+			switch c.Conclusion {
+			case "SUCCESS", "NEUTRAL", "SKIPPED":
+				s = "SUCCESS"
+			default:
+				s = "FAILURE"
+			}
+		case c.State == "SUCCESS":
+			s = "SUCCESS"
+		case c.State == "PENDING" || c.State == "EXPECTED":
+			s = "PENDING"
+		default:
+			s = "FAILURE"
+		}
+		if rank[s] > rank[worst] {
+			worst = s
+		}
+	}
+	// A required status that hasn't reported has no context to read, but
+	// turns the rollup EXPECTED.
+	if r.State == "EXPECTED" && worst != "FAILURE" {
+		return "EXPECTED"
+	}
+	return worst
+}
+
+func (c *Client) prDetails(ctx context.Context, ids []string, out []PR, idx map[string]int) error {
+	type node struct {
+		ID               string `json:"id"`
+		Mergeable        string `json:"mergeable"`
+		MergeStateStatus string `json:"mergeStateStatus"`
+		HeadRefOid       string `json:"headRefOid"`
+		Commits          struct {
+			Nodes []struct {
+				Commit struct {
+					StatusCheckRollup *checkRollup `json:"statusCheckRollup"`
+				} `json:"commit"`
+			} `json:"nodes"`
+		} `json:"commits"`
+		ReviewThreads threadPage `json:"reviewThreads"`
+	}
+	vars := map[string]any{}
+	for i, id := range ids {
+		vars[fmt.Sprintf("id%d", i)] = id
+	}
+	var data map[string]*node
+	if err := c.GraphQL(ctx, prDetailQuery(len(ids)), vars, &data); err != nil {
 		return err
 	}
-	for _, n := range data.Nodes {
-		i, ok := idx[n.ID]
-		if !ok {
+	for j, id := range ids {
+		n := data[fmt.Sprintf("p%d", j)]
+		i, ok := idx[id]
+		if n == nil || !ok {
 			continue
 		}
 		p := &out[i]
 		p.Detailed = true
 		p.Mergeable, p.MergeStateStatus, p.HeadSHA = n.Mergeable, n.MergeStateStatus, n.HeadRefOid
 		if len(n.Commits.Nodes) > 0 && n.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
-			p.ChecksState = n.Commits.Nodes[0].Commit.StatusCheckRollup.State
+			r := n.Commits.Nodes[0].Commit.StatusCheckRollup
+			p.ChecksState, p.RequiredChecksState = r.State, r.required()
 		}
 		p.UnresolvedThreads = n.ReviewThreads.unresolved()
 		if p.UnresolvedThreads == 0 && n.ReviewThreads.PageInfo.HasNextPage {

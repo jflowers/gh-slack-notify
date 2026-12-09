@@ -17,8 +17,9 @@ func MaybeAwaitingMaintainer(pr github.PR) bool {
 // AwaitingMaintainer decides whether the only thing between pr and a merge
 // is an approval: not a draft, no change requests, no unresolved review
 // threads (some repos require them resolved, and an open question means
-// it's not the maintainers' move yet), no conflicts, checks green (or
-// none), and either branch protection blocking it for a required
+// it's not the maintainers' move yet), no conflicts, required checks
+// green (or none required: checks the repo doesn't require can fail
+// without holding up a merge), and either branch protection blocking it for a required
 // review, or (without required reviews) no approval yet while the
 // ready_to_merge rules ask for one.
 func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
@@ -35,8 +36,8 @@ func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
 		return Unknown, "GitHub is still computing mergeability"
 	case pr.Mergeable != "MERGEABLE":
 		return NotReady, "mergeable=" + pr.Mergeable
-	case pr.ChecksState != "" && pr.ChecksState != "SUCCESS":
-		return NotReady, "checks " + pr.ChecksState
+	case pr.RequiredChecksState != "" && pr.RequiredChecksState != "SUCCESS":
+		return NotReady, "required checks " + pr.RequiredChecksState
 	case pr.UnresolvedThreads > 0:
 		return NotReady, fmt.Sprintf("%d unresolved review thread(s)", pr.UnresolvedThreads)
 	case pr.ReviewDecision == "REVIEW_REQUIRED" && pr.MergeStateStatus == "BLOCKED":

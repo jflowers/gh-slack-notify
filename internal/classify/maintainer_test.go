@@ -7,7 +7,7 @@ import (
 )
 
 func TestAwaitingMaintainer(t *testing.T) {
-	base := github.PR{Detailed: true, Mergeable: "MERGEABLE", ChecksState: "SUCCESS"}
+	base := github.PR{Detailed: true, Mergeable: "MERGEABLE", RequiredChecksState: "SUCCESS"}
 	rr := ReadyRules{RequireApproval: true, RequireChecks: true}
 	cases := []struct {
 		name string
@@ -16,19 +16,25 @@ func TestAwaitingMaintainer(t *testing.T) {
 	}{
 		{"required review blocks it", func(p *github.PR) { p.ReviewDecision, p.MergeStateStatus = "REVIEW_REQUIRED", "BLOCKED" }, Ready},
 		{"no protection, no approval yet", func(p *github.PR) { p.MergeStateStatus = "CLEAN" }, Ready},
-		{"no checks at all", func(p *github.PR) { p.MergeStateStatus, p.ChecksState = "CLEAN", "" }, Ready},
+		{"no checks at all", func(p *github.PR) { p.MergeStateStatus, p.RequiredChecksState = "CLEAN", "" }, Ready},
 		{"draft", func(p *github.PR) { p.Draft, p.MergeStateStatus = true, "CLEAN" }, NotReady},
 		{"already approved", func(p *github.PR) { p.ReviewDecision, p.MergeStateStatus = "APPROVED", "CLEAN" }, NotReady},
 		{"approved without protection", func(p *github.PR) { p.Approvals, p.MergeStateStatus = 1, "CLEAN" }, NotReady},
 		{"changes requested", func(p *github.PR) { p.ChangesReqs, p.MergeStateStatus = 1, "CLEAN" }, NotReady},
 		{"conflicts", func(p *github.PR) { p.Mergeable, p.MergeStateStatus = "CONFLICTING", "DIRTY" }, NotReady},
 		{"checks failing", func(p *github.PR) {
-			p.ReviewDecision, p.MergeStateStatus, p.ChecksState = "REVIEW_REQUIRED", "BLOCKED", "FAILURE"
+			p.ReviewDecision, p.MergeStateStatus, p.RequiredChecksState = "REVIEW_REQUIRED", "BLOCKED", "FAILURE"
 		}, NotReady},
 		{"an open review thread", func(p *github.PR) {
 			p.ReviewDecision, p.MergeStateStatus, p.UnresolvedThreads = "REVIEW_REQUIRED", "BLOCKED", 1
 		}, NotReady},
-		{"checks running", func(p *github.PR) { p.MergeStateStatus, p.ChecksState = "CLEAN", "PENDING" }, NotReady},
+		{"only an optional check failing", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.ChecksState = "REVIEW_REQUIRED", "BLOCKED", "FAILURE"
+		}, Ready},
+		{"a required status not reported yet", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.RequiredChecksState = "REVIEW_REQUIRED", "BLOCKED", "EXPECTED"
+		}, NotReady},
+		{"checks running", func(p *github.PR) { p.MergeStateStatus, p.RequiredChecksState = "CLEAN", "PENDING" }, NotReady},
 		{"behind base", func(p *github.PR) { p.ReviewDecision, p.MergeStateStatus = "REVIEW_REQUIRED", "BEHIND" }, NotReady},
 		{"still computing", func(p *github.PR) { p.Mergeable = "UNKNOWN" }, Unknown},
 		{"no details", func(p *github.PR) { p.Detailed, p.MergeStateStatus = false, "CLEAN" }, Unknown},
