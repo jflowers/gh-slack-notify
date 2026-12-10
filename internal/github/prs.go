@@ -675,3 +675,77 @@ func botLogin(typename, login string) string {
 	}
 	return login
 }
+
+// OnePR is a pull request read by number, for a nudge asked for by hand.
+type OnePR struct {
+	PR
+	State  string // OPEN, CLOSED, MERGED
+	Author string // login
+}
+
+const onePRQuery = `query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $n) {
+      id number title url isDraft state reviewDecision
+      author { login }
+      repository { nameWithOwner }
+      labels(first: 20) { nodes { name } }
+    }
+  }
+}`
+
+// PullRequest reads one pull request by number. A missing one is a 404
+// APIError, so IsNotFound tells it apart.
+func (c *Client) PullRequest(ctx context.Context, repo string, n int) (OnePR, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return OnePR{}, fmt.Errorf("%q is not owner/name", repo)
+	}
+	var data struct {
+		Repository *struct {
+			PullRequest *struct {
+				ID             string `json:"id"`
+				Number         int    `json:"number"`
+				Title          string `json:"title"`
+				URL            string `json:"url"`
+				IsDraft        bool   `json:"isDraft"`
+				State          string `json:"state"`
+				ReviewDecision string `json:"reviewDecision"`
+				Author         *struct {
+					Login string `json:"login"`
+				} `json:"author"`
+				Repository struct {
+					NameWithOwner string `json:"nameWithOwner"`
+				} `json:"repository"`
+				Labels struct {
+					Nodes []struct {
+						Name string `json:"name"`
+					} `json:"nodes"`
+				} `json:"labels"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	path := fmt.Sprintf("%s#%d", repo, n)
+	if err := c.GraphQL(ctx, onePRQuery, map[string]any{"owner": owner, "name": name, "n": n}, &data); err != nil {
+		if strings.Contains(err.Error(), "Could not resolve") {
+			return OnePR{}, &APIError{Status: 404, Path: path, Message: "Not Found"}
+		}
+		return OnePR{}, err
+	}
+	if data.Repository == nil || data.Repository.PullRequest == nil {
+		return OnePR{}, &APIError{Status: 404, Path: path, Message: "Not Found"}
+	}
+	p := data.Repository.PullRequest
+	out := OnePR{
+		PR: PR{ID: p.ID, Repo: p.Repository.NameWithOwner, Number: p.Number, Title: p.Title, URL: p.URL,
+			Draft: p.IsDraft, ReviewDecision: p.ReviewDecision},
+		State: p.State,
+	}
+	if p.Author != nil {
+		out.Author = p.Author.Login
+	}
+	for _, l := range p.Labels.Nodes {
+		out.Labels = append(out.Labels, l.Name)
+	}
+	return out, nil
+}

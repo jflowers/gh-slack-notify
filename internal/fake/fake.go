@@ -32,7 +32,10 @@ type GitHub struct {
 	Required    map[string][]string    // "owner/name@branch" → required check names
 	RequiredErr error                  // returned by RequiredChecks
 	RequiredN   int                    // RequiredChecks calls
-	Calls       int
+	// Closed maps "owner/name#N" to a PR's state when it isn't OPEN
+	// (CLOSED or MERGED), for PullRequest.
+	Closed map[string]string
+	Calls  int
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -195,4 +198,27 @@ func (g *GitHub) RequiredChecks(_ context.Context, repo, branch string) ([]strin
 		return nil, g.RequiredErr
 	}
 	return g.Required[repo+"@"+branch], nil
+}
+
+// PullRequest finds the PR in PRs, by "jflowers", open unless Closed
+// says otherwise, or answers 404.
+func (g *GitHub) PullRequest(_ context.Context, repo string, n int) (github.OnePR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.Errs["pull_request"]; err != nil {
+		return github.OnePR{}, err
+	}
+	for _, p := range g.PRs {
+		if p.Repo == repo && p.Number == n {
+			st := "OPEN"
+			if s, ok := g.Closed[key(repo, n)]; ok {
+				st = s
+			}
+			if p.URL == "" {
+				p.URL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, n)
+			}
+			return github.OnePR{PR: p, State: st, Author: "jflowers"}, nil
+		}
+	}
+	return github.OnePR{}, &github.APIError{Status: 404, Path: key(repo, n), Message: "Not Found"}
 }

@@ -59,6 +59,8 @@ security add-generic-password -U -s gh-slack-notify -a slack-token -w
 ./gh-slack-notify once --dry-run --backfill 24h --all  # what the last day would have sent
 ./gh-slack-notify explain https://github.com/OWNER/REPO/pull/N
 ./gh-slack-notify summarize https://github.com/OWNER/REPO/pull/N  # the AI summary a nudge would carry
+./gh-slack-notify nudge --status https://github.com/OWNER/REPO/pull/N  # when it last nudged the maintainers
+./gh-slack-notify nudge https://github.com/OWNER/REPO/pull/N     # have the running daemon nudge them now
 ./gh-slack-notify run                                  # the daemon; SIGHUP reloads the config
 ```
 

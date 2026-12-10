@@ -46,6 +46,9 @@ Commands:
                                           run one poll cycle; --dry-run prints instead of sending
   explain <github-issue-or-pr-url>        show the events and rule decisions for one thread
   summarize <github-pr-url>               print the AI summary a nudge about the PR would carry
+  nudge [--status] [--json] [--wait 60s] <pr>
+                                          ask the running daemon to nudge the maintainers about a PR
+                                          now; --status only says when it was last nudged
   check                                   validate config and both tokens, open the DM
   validate                                check the config file only (no network)
   version                                 print the build version
@@ -141,6 +144,8 @@ func run(args []string, out io.Writer) error {
 		return cmdCheck(ctx, g, rest, out)
 	case "summarize":
 		return cmdSummarize(ctx, g, rest, out)
+	case "nudge":
+		return cmdNudge(ctx, g, rest, out)
 	case "validate":
 		cfg, err := config.Load(configPath(g))
 		if err != nil {
@@ -405,6 +410,10 @@ func cmdOnce(ctx context.Context, g globals, args []string, out io.Writer) error
 	return nil
 }
 
+// nudgeRequestEvery is how often the daemon looks for nudges asked for by
+// hand (the nudge command) while it waits between polls.
+const nudgeRequestEvery = 3 * time.Second
+
 func cmdRun(ctx context.Context, g globals, args []string) error {
 	if len(args) != 0 {
 		return errors.New("usage: run")
@@ -460,6 +469,7 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 		"poll_interval", e.Config.GitHub.PollInterval.Duration)
 	err = e.Run(ctx, engine.RunHooks{
 		Reload:       reload,
+		Requests:     nudgeRequestEvery,
 		After:        mon.Cycle,
 		ReloadFailed: mon.ReloadFailed,
 		Apply: func() error {
