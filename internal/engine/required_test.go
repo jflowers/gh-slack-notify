@@ -49,3 +49,21 @@ func TestNudgeWhenRequiredChecksUnreadable(t *testing.T) {
 		t.Fatalf("unreadable rules: judge by the checks present, got %v", got)
 	}
 }
+
+// jflowers/dotfiles: no rule routes its nudges, so its required checks
+// (which its plan doesn't even offer) are never looked up.
+func TestNoRequiredLookupForUnroutedNudge(t *testing.T) {
+	h := newHarness(t, nudgeCfg)
+	h.cycle(Options{})
+	p := waiting("PR_1", 2)
+	p.Repo, p.BaseRef, p.CheckNames = "jflowers/dotfiles", "main", []string{"lint"}
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 0 {
+		t.Fatalf("unrouted nudge sent: %v", got)
+	}
+	if h.gh.RequiredN != 0 {
+		t.Fatalf("required checks read %d times for an unrouted nudge, want 0", h.gh.RequiredN)
+	}
+}

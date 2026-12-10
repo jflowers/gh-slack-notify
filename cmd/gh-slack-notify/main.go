@@ -49,7 +49,8 @@ Commands:
   check                                   validate config and both tokens, open the DM
   validate                                check the config file only (no network)
   version                                 print the build version
-  test-slack [route]                      send a test message to a route (default: dm)
+  test-slack [--nudge <pr>] [route]       send a test message to a route (default: dm); with
+                                          --nudge, a nudge for that PR, summary included, no pings
 
 Global flags:
   --config PATH             config file (default: $GH_SLACK_NOTIFY_CONFIG or
@@ -489,13 +490,20 @@ func cmdRun(ctx context.Context, g globals, args []string) error {
 }
 
 func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("test-slack", flag.ContinueOnError)
+	nudge := fs.String("nudge", "", "send a needs_maintainer nudge for this PR (URL or owner/repo#N), with its summary but no pings")
+	model := fs.String("model", "", "with --nudge: the summary model (default: needs_maintainer.summary_model)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	args = fs.Args()
 	route := "dm"
 	switch len(args) {
 	case 0:
 	case 1:
 		route = args[0]
 	default:
-		return errors.New("usage: test-slack [dm | #channel | channel-id | webhook:name]")
+		return errors.New("usage: test-slack [--nudge <pr> [--model id]] [dm | #channel | channel-id | webhook:name]")
 	}
 	cfg, err := config.Load(configPath(g))
 	if err != nil {
@@ -515,11 +523,57 @@ func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) 
 		}
 		s.Client = slack.New(tok)
 	}
+	if *nudge != "" {
+		return testNudge(ctx, g, cfg, s, *nudge, *model, route, out)
+	}
 	p, err := s.Test(ctx, route, "👋 gh-slack-notify test message for route `"+route+"`")
 	if err != nil {
 		return errors.New(slack.Describe(err))
 	}
 	fmt.Fprintf(out, "sent to %s (channel %s, ts %s)\n", route, p.Channel, p.TS)
+	return nil
+}
+
+// testNudge sends a needs_maintainer nudge for one PR to route, summary
+// included, as the daemon would, but without its pings: the maintainers'
+// group shows as plain text and I'm not mentioned. It records nothing.
+func testNudge(ctx context.Context, g globals, cfg *config.Config, s *slack.Sink, ref, model, route string, out io.Writer) error {
+	repo, n, err := parseThreadURL(ref)
+	if err != nil {
+		return err
+	}
+	tok, _, err := githubToken(g)
+	if err != nil {
+		return err
+	}
+	gh := github.New(cfg.GitHub.APIURL, tok)
+	title, _, err := gh.PRText(ctx, repo, n)
+	if err != nil {
+		return err
+	}
+	ev := event.Event{
+		ID: fmt.Sprintf("test-nudge:%s#%d:%d", repo, n, time.Now().Unix()), Type: event.NeedsMaintainer, Kind: event.PR,
+		Repo: repo, Number: n, Title: title, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, n),
+		Ping: "@" + cfg.Maintainer.MentionName, At: time.Now(), Summarized: true,
+	}
+	if model == "" {
+		model = cfg.Maintainer.SummaryModel
+	}
+	key, _, err := summaryKey()
+	if err != nil {
+		return err
+	}
+	sctx, cancel := context.WithTimeout(ctx, cfg.Maintainer.SummaryTimeout.Duration)
+	defer cancel()
+	sum := &summary.Summarizer{GitHub: gh, APIURL: cfg.Maintainer.SummaryAPIURL, Key: key}
+	if ev.Summary, err = sum.Summarize(sctx, repo, n, model); err != nil {
+		fmt.Fprintf(out, "no summary (%v); sending without one\n", err)
+	}
+	ch, ts, err := s.Deliver(ctx, ev, route, engine.Thread{})
+	if err != nil {
+		return errors.New(slack.Describe(err))
+	}
+	fmt.Fprintf(out, "sent a test nudge for %s#%d to %s (channel %s, ts %s)\n", repo, n, route, ch, ts)
 	return nil
 }
 

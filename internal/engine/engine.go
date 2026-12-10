@@ -615,10 +615,11 @@ type requiredChecks struct {
 // job (say, a matrix's summary) leaves no trace on the PR. The names come
 // from the repo's rules, cached for RequiredTTL, and are read only for a PR
 // that would otherwise be nudged. If they can't be read, the PR is judged
-// by the checks it has, as before.
-func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR) (classify.Readiness, string) {
+// by the checks it has, as before. lookup false skips the names, for a
+// nudge that no route would deliver anyway.
+func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR, lookup bool) (classify.Readiness, string) {
 	r, why := classify.AwaitingMaintainer(pr, e.readyRules())
-	if r != classify.Ready || pr.BaseRef == "" || pr.CheckNames == nil {
+	if !lookup || r != classify.Ready || pr.BaseRef == "" || pr.CheckNames == nil {
 		return r, why
 	}
 	key := pr.Repo + "@" + pr.BaseRef
@@ -729,12 +730,15 @@ func (e *Engine) nudgeMaintainers(ctx context.Context, tx *state.Tx, rep *Report
 			rep.Warnings = append(rep.Warnings, ref+": "+err.Error())
 			continue
 		}
-		r, why := e.awaitingMaintainer(ctx, pr)
+		ev := classify.NeedsMaintainerEvent(pr, e.Config.GitHub.User, e.Config.Maintainer.Ping(), e.Config.Maintainer.AuthorPing(), now)
+		d := rules.Evaluate(e.Config, ev)
+		// A nudge no route takes is dropped whatever the checks say, so
+		// don't spend a rules lookup on it.
+		r, why := e.awaitingMaintainer(ctx, pr, d.Notify && len(d.Route) > 0)
 		due := !known || (remind > 0 && now.Sub(last) >= remind)
 		switch {
 		case r == classify.Ready && due && !(quietFirstSight && !known):
-			ev := classify.NeedsMaintainerEvent(pr, e.Config.GitHub.User, e.Config.Maintainer.Ping(), e.Config.Maintainer.AuthorPing(), now)
-			if q := rules.Evaluate(e.Config, ev).Quiet; !q.Off() {
+			if q := d.Quiet; !q.Off() {
 				if quiet, end := q.Window(now); quiet {
 					// Not now: a held nudge would land in a digest, unpinged.
 					// Record nothing, so the first poll after end sends it.

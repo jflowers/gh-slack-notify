@@ -67,6 +67,13 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
 }
 
+// IsPlanLimited reports whether GitHub refused a feature the account's plan
+// doesn't include, such as branch rules on a private repo under a free plan.
+func IsPlanLimited(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusForbidden && strings.Contains(ae.Message, "Upgrade to GitHub")
+}
+
 // IsNotFound reports whether err is a 404.
 func IsNotFound(err error) bool {
 	var ae *APIError

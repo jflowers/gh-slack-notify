@@ -188,9 +188,12 @@ my open PRs waits only on an approval:
   opened, and failed. The required names come from the repo's rules for
   the PR's base branch (`GET /repos/{o}/{r}/rules/branches/{b}`, plus
   classic protection from `GET /repos/{o}/{r}/branches/{b}`; neither needs
-  admin), read only for a PR that would otherwise be nudged and cached per
-  repo and branch for an hour. A name with no check by that name yet holds
-  the nudge. If the rules can't be read, the PR is judged by the checks it
+  admin), read only for a PR that would otherwise be nudged to some route
+  (a nudge no rule routes is never looked up), and cached per repo and
+  branch for an hour. A private repo on a free plan has no branch rules
+  (GitHub answers 403 "Upgrade to GitHub Pro…"), so there only classic
+  protection counts. A name with no check by that name yet holds the
+  nudge. If the rules can't be read, the PR is judged by the checks it
   has (logged once an hour);
 - no check of any kind, required or not, still queued or running (or, past
   100 checks, a rollup that isn't `PENDING`). A finished optional check
@@ -555,7 +558,7 @@ jflowers. Needs systemd 256 or later (user-scoped credentials).
 | `check` | validate config, verify both tokens, list SSO-blocked orgs, confirm the DM opens |
 | `explain <url>` | show the events and rule decisions for one issue/PR |
 | `summarize <pr>` | print the AI summary a nudge about the PR would carry |
-| `test-slack [route]` | send a test message to a route |
+| `test-slack [--nudge <pr> [--model id]] [route]` | send a test message to a route; with `--nudge`, a needs_maintainer nudge for that PR with its summary, but no pings |
 
 ## 10. Later (not v1)
 

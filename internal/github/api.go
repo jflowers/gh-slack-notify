@@ -254,7 +254,9 @@ func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) ([]str
 		}
 	}
 	path := fmt.Sprintf("/repos/%s/rules/branches/%s", repo, url.PathEscape(branch))
-	if _, err := c.get(ctx, path, url.Values{"per_page": {"100"}}, &rules); err != nil {
+	// Branch rules aren't on every plan; without them only classic
+	// protection can require a check.
+	if _, err := c.get(ctx, path, url.Values{"per_page": {"100"}}, &rules); err != nil && !IsPlanLimited(err) {
 		return nil, err
 	}
 	for _, r := range rules {

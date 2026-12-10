@@ -438,3 +438,36 @@ func TestRequiredChecks(t *testing.T) {
 		t.Fatalf("required = %v, %v", got, err)
 	}
 }
+
+// A private repo on a free plan has no branch rules: GitHub answers 403
+// "Upgrade to GitHub Pro…", and only classic protection counts.
+func TestRequiredChecksWithoutRulesOnPlan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/x/y/rules/branches/main":
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}`)
+		case "/repos/x/y/branches/main":
+			fmt.Fprint(w, `{"protection":{"required_status_checks":{"contexts":["ci/legacy"]}}}`)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL, "tok").RequiredChecks(context.Background(), "x/y", "main")
+	if err != nil || strings.Join(got, ",") != "ci/legacy" {
+		t.Fatalf("required = %v, %v", got, err)
+	}
+}
+
+func TestRequiredChecksOtherForbiddenFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		fmt.Fprint(w, `{"message":"Resource not accessible by personal access token"}`)
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, "tok").RequiredChecks(context.Background(), "x/y", "main"); err == nil {
+		t.Fatal("a 403 that isn't about the plan must be an error")
+	}
+}
