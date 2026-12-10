@@ -241,6 +241,34 @@ summary       = true             # optional: an AI summary of the PR
 summary_model = "gpt-5.4-mini"   # the API's model ID
 ```
 
+#### Nudges by hand
+
+`gh-slack-notify nudge <pr>` nudges the maintainers about a PR now (gh-hud's
+"Nudge Maintainers…" runs it over ssh on mini1). The command holds no
+tokens: on the server they are the service's systemd credentials alone. So
+it files a request in the state database (`nudge_requests`) and the daemon
+sends it: while it waits between polls, the daemon looks for requests every
+3 s. The command waits for the outcome (`--wait`, default 1m) and reports
+`sent`, `queued` (in the outbox, Slack failing), `open` (the daemon hasn't
+picked it up: is it running?) or `failed`, with why.
+
+- It goes where the rules route `needs_maintainer` for the PR's repo; with
+  no such route it fails at once, before asking the daemon.
+- You asked, so the PR's merge state doesn't hold it (only drafts, closed
+  and merged PRs are refused), and neither do quiet hours.
+- It resets the automatic reminder: the next one is `remind_after` after
+  it, if the PR still waits only on an approval.
+- A request the daemon hasn't reached within 10 minutes fails rather than
+  ping the maintainers long after you asked; an open request for the same
+  PR is reused, not doubled.
+
+`nudge --status <pr>` says when the PR was last nudged (by hand or not,
+and where), how many times within the 30 days of events kept, whether a
+nudge is waiting, where one would go now, and the soonest the next
+automatic reminder could come. With `--json` both forms print JSON, which
+gh-hud reads (`NudgeStatus`, `NudgeResult` in `cmd/gh-slack-notify/nudge.go`;
+fields are only ever added).
+
 #### PR summary
 
 With `summary = true`, each nudge quotes a short summary of the PR (one to
@@ -558,6 +586,7 @@ jflowers. Needs systemd 256 or later (user-scoped credentials).
 | `check` | validate config, verify both tokens, list SSO-blocked orgs, confirm the DM opens |
 | `explain <url>` | show the events and rule decisions for one issue/PR |
 | `summarize <pr>` | print the AI summary a nudge about the PR would carry |
+| `nudge [--status] [--json] [--wait 1m] <pr>` | have the daemon nudge the maintainers about a PR now; `--status` says when it was last nudged (§4.3a) |
 | `test-slack [--nudge <pr> [--model id]] [route]` | send a test message to a route; with `--nudge`, a needs_maintainer nudge for that PR with its summary, but no pings |
 
 ## 10. Later (not v1)

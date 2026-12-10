@@ -20,6 +20,9 @@ type RunHooks struct {
 	ReloadFailed func(ctx context.Context, err error)
 	// Sleep waits d or until ctx ends or reload fires; tests replace it.
 	Sleep func(ctx context.Context, d time.Duration, reload <-chan struct{}) (reloaded bool)
+	// Requests is how often to look for nudges asked for by hand while
+	// waiting between polls (HandleNudgeRequests); 0 never looks.
+	Requests time.Duration
 }
 
 // Run polls until ctx ends. It waits poll_interval between cycles (longer
@@ -51,7 +54,7 @@ func (e *Engine) Run(ctx context.Context, h RunHooks) error {
 		if failures > 0 {
 			wait = max(wait, backoff(failures-1))
 		}
-		if sleep(ctx, wait, h.Reload) && h.Apply != nil {
+		if e.idle(ctx, wait, h, sleep) && h.Apply != nil {
 			if err := h.Apply(); err != nil {
 				e.log().Error("config reload failed; keeping the previous config", "err", err)
 				if h.ReloadFailed != nil {
@@ -63,6 +66,33 @@ func (e *Engine) Run(ctx context.Context, h RunHooks) error {
 		}
 	}
 	return nil
+}
+
+// idle waits d between polls, or until ctx ends or a reload fires
+// (reloaded). With h.Requests set it wakes that often to send the nudges
+// asked for by hand, so one goes out within seconds, not a poll later.
+func (e *Engine) idle(ctx context.Context, d time.Duration, h RunHooks,
+	sleep func(context.Context, time.Duration, <-chan struct{}) bool) (reloaded bool) {
+	if h.Requests <= 0 {
+		return sleep(ctx, d, h.Reload)
+	}
+	end := e.Now().Add(d)
+	for ctx.Err() == nil {
+		left := end.Sub(e.Now())
+		if left <= 0 {
+			return false
+		}
+		if sleep(ctx, min(left, h.Requests), h.Reload) {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if err := e.HandleNudgeRequests(ctx); err != nil && ctx.Err() == nil {
+			e.log().Error("nudges asked for by hand failed", "err", err)
+		}
+	}
+	return false
 }
 
 func (e *Engine) logCycle(rep Report, err error) {

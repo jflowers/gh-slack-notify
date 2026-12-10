@@ -46,6 +46,19 @@ var migrations = []string{
 	   nudged_at TEXT NOT NULL,
 	   seen_at   TEXT NOT NULL
 	 );`,
+	// 5: nudges asked for by hand (gh-slack-notify nudge), for the daemon
+	// to send. state: open (waiting for the daemon), queued (in the
+	// outbox as event_id), failed (error says why).
+	`CREATE TABLE IF NOT EXISTS nudge_requests (
+	   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	   ref          TEXT NOT NULL,
+	   requested_at TEXT NOT NULL,
+	   state        TEXT NOT NULL DEFAULT 'open',
+	   event_id     TEXT NOT NULL DEFAULT '',
+	   error        TEXT NOT NULL DEFAULT '',
+	   done_at      TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE INDEX IF NOT EXISTS nudge_requests_state ON nudge_requests(state);`,
 }
 
 func migrate(db *sql.DB) error {
