@@ -193,14 +193,17 @@ my open PRs waits only on an approval:
   branch for an hour. A private repo on a free plan has no branch rules
   (GitHub answers 403 "Upgrade to GitHub Pro…"), so there only classic
   protection counts. A name with no check by that name yet holds the
-  nudge. If the rules can't be read, the PR is judged by the checks it
-  has (logged once an hour);
-- no check of any kind, required or not, still queued or running (or, past
-  100 checks, a rollup that isn't `PENDING`). A finished optional check
-  may have failed, but maintainers aren't asked while CI is still under
-  way: fullsend-ai/fullsend#10257 was nudged 90 s after it opened, once
-  its three required checks were done, with 18 other checks still running
-  and one already failed; and
+  nudge. With the names known, checks that aren't required don't hold
+  the nudge, even while they run: GitHub merges without them, and one can
+  hang. On fullsend-ai/agents#2398 an optional `dispatch / Route` job
+  stayed `in_progress` for hours after its workflow run had completed;
+- only if the required names can't be read (logged once an hour) or the
+  PR has over 100 checks: no check of any kind, required or not, still
+  queued or running (or, past 100 checks, a rollup that isn't
+  `PENDING`). A running check might then be a required one not yet known
+  as such: fullsend-ai/fullsend#10257 was nudged 90 s after it opened,
+  once its three visible required checks were done, while the fourth was
+  yet to appear; and
 - `reviewDecision == REVIEW_REQUIRED` with `mergeStateStatus == BLOCKED`
   (branch protection wants a review), or `reviewDecision` null with
   `mergeStateStatus == CLEAN` while `[ready_to_merge] require_approval` is on.

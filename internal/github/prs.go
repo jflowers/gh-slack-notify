@@ -35,7 +35,8 @@ type PR struct {
 	RequiredChecksState string
 	// ChecksRunning counts checks of any kind, required or not, that are
 	// still queued or running. Past 100 checks it is 1 while the whole
-	// rollup is PENDING, else 0.
+	// rollup is PENDING, else 0. It holds a nudge only while RequiredKnown
+	// is false.
 	ChecksRunning int
 	// CheckNames are the names of the checks that exist so far (CheckRun
 	// names and StatusContext contexts), nil past 100 checks.
@@ -45,8 +46,12 @@ type PR struct {
 	// the jobs it needs have finished leaves no trace until then. The
 	// engine fills it in; MyOpenPRs doesn't.
 	MissingRequired []string
-	BaseRef         string
-	HeadSHA         string
+	// RequiredKnown says the engine read the repo's required check names,
+	// so MissingRequired is complete. Then checks that aren't required
+	// can't hold a nudge, even while they run (or hang).
+	RequiredKnown bool
+	BaseRef       string
+	HeadSHA       string
 	// UnresolvedThreads counts open review threads (any author). Past the
 	// first 100 threads, the rest are read only while none is open yet,
 	// so a busy PR may undercount, but never counts 0 wrongly. A PR with

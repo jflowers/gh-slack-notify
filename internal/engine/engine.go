@@ -614,12 +614,21 @@ type requiredChecks struct {
 // job only once the jobs it needs have finished, so until then a required
 // job (say, a matrix's summary) leaves no trace on the PR. The names come
 // from the repo's rules, cached for RequiredTTL, and are read only for a PR
-// that would otherwise be nudged. If they can't be read, the PR is judged
-// by the checks it has, as before. lookup false skips the names, for a
-// nudge that no route would deliver anyway.
+// that would be nudged once they're known. Knowing them, checks that
+// aren't required no longer hold the nudge while they run. If they can't
+// be read (or the PR has too many checks to list), the PR waits for every
+// check to finish instead. lookup false skips the names, for a nudge that
+// no route would deliver anyway.
 func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR, lookup bool) (classify.Readiness, string) {
-	r, why := classify.AwaitingMaintainer(pr, e.readyRules())
-	if !lookup || r != classify.Ready || pr.BaseRef == "" || pr.CheckNames == nil {
+	rr := e.readyRules()
+	if !lookup || pr.BaseRef == "" || pr.CheckNames == nil {
+		return classify.AwaitingMaintainer(pr, rr)
+	}
+	// Only a PR that would be ready once the names are known is worth the
+	// lookup; anything else holding it holds it either way.
+	probe := pr
+	probe.RequiredKnown = true
+	if r, why := classify.AwaitingMaintainer(probe, rr); r != classify.Ready {
 		return r, why
 	}
 	key := pr.Repo + "@" + pr.BaseRef
@@ -630,7 +639,7 @@ func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR, lookup bo
 		rc.names, rc.err = e.GitHub.RequiredChecks(ctx, pr.Repo, pr.BaseRef)
 		rc.at = e.Now()
 		if rc.err != nil {
-			e.log().Warn("can't read required checks; judging by the checks present", "repo", pr.Repo, "branch", pr.BaseRef, "err", rc.err)
+			e.log().Warn("can't read required checks; waiting for every check to finish", "repo", pr.Repo, "branch", pr.BaseRef, "err", rc.err)
 		}
 		e.reqMu.Lock()
 		if e.required == nil {
@@ -638,6 +647,9 @@ func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR, lookup bo
 		}
 		e.required[key] = rc
 		e.reqMu.Unlock()
+	}
+	if rc.err != nil {
+		return classify.AwaitingMaintainer(pr, rr)
 	}
 	have := map[string]bool{}
 	for _, n := range pr.CheckNames {
@@ -649,7 +661,8 @@ func (e *Engine) awaitingMaintainer(ctx context.Context, pr github.PR, lookup bo
 			pr.MissingRequired = append(pr.MissingRequired, n)
 		}
 	}
-	return classify.AwaitingMaintainer(pr, e.readyRules())
+	pr.RequiredKnown = true
+	return classify.AwaitingMaintainer(pr, rr)
 }
 
 // pollReady checks the user's open PRs and emits ready_to_merge on the

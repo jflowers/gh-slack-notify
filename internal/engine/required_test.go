@@ -50,6 +50,46 @@ func TestNudgeWhenRequiredChecksUnreadable(t *testing.T) {
 	}
 }
 
+// Without the required names, a running check might be a required one, so
+// the nudge waits for every check to finish.
+func TestNudgeWaitsForAllChecksWhenRequiredUnreadable(t *testing.T) {
+	h := newHarness(t, nudgeCfg)
+	h.gh.RequiredErr = errors.New("403")
+	h.cycle(Options{})
+	p := waiting("PR_1", 2)
+	p.BaseRef, p.CheckNames, p.ChecksRunning = "main", []string{"semgrep", "e2e"}, 1
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 0 {
+		t.Fatalf("required checks unknown and a check running: no nudge, got %v", got)
+	}
+	p.ChecksRunning = 0
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 1 {
+		t.Fatalf("every check finished: want a nudge, got %v", got)
+	}
+}
+
+// fullsend-ai/agents#2398: every required check there and green, and an
+// optional one (dispatch / Route) stuck in_progress after its run ended.
+func TestNudgeIgnoresRunningOptionalCheck(t *testing.T) {
+	h := newHarness(t, nudgeCfg)
+	h.gh.Required = map[string][]string{"fullsend-ai/agents@main": {"test", "commit-lint"}}
+	h.cycle(Options{})
+	p := waiting("PR_1", 2398)
+	p.Repo, p.BaseRef, p.ChecksRunning = "fullsend-ai/agents", "main", 1
+	p.CheckNames = []string{"test", "commit-lint", "dispatch / Route"}
+	h.gh.PRs = []github.PR{p}
+	h.advance(time.Minute)
+	h.cycle(Options{})
+	if got := nudgesIn(h.sink.take()); len(got) != 1 {
+		t.Fatalf("only an optional check running: want a nudge, got %v", got)
+	}
+}
+
 // jflowers/dotfiles: no rule routes its nudges, so its required checks
 // (which its plan doesn't even offer) are never looked up.
 func TestNoRequiredLookupForUnroutedNudge(t *testing.T) {

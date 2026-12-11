@@ -32,13 +32,14 @@ func changesRequested(pr github.PR) bool {
 // reviewDecision counts them, when it has one), no unresolved review
 // threads (some repos require them resolved, and an open question means
 // it's not the maintainers' move yet), no conflicts, required checks
-// green (or none required: checks the repo doesn't require can fail
-// without holding up a merge) with none of them yet to appear, no check of any kind still queued or
-// running (so maintainers aren't asked while CI is still under way, even
-// once the required checks are done), and either branch protection
-// blocking it for a required
-// review, or (without required reviews) no approval yet while the
-// ready_to_merge rules ask for one.
+// green (or none required: checks the repo doesn't require can fail,
+// or still run, without holding up a merge) with none of them yet to
+// appear, and either branch protection blocking it for a required review,
+// or (without required reviews) no approval yet while the ready_to_merge
+// rules ask for one. Only when the required check names weren't read
+// (pr.RequiredKnown false) does a check of any kind still queued or
+// running hold it: then a required check that hasn't appeared yet can't
+// be told apart from one that isn't required.
 func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
 	switch {
 	case pr.Draft:
@@ -57,8 +58,8 @@ func AwaitingMaintainer(pr github.PR, r ReadyRules) (Readiness, string) {
 		return NotReady, "required checks " + pr.RequiredChecksState
 	case len(pr.MissingRequired) > 0:
 		return NotReady, "required check(s) not started yet: " + strings.Join(pr.MissingRequired, ", ")
-	case pr.ChecksRunning > 0:
-		return NotReady, fmt.Sprintf("%d check(s) still running", pr.ChecksRunning)
+	case pr.ChecksRunning > 0 && !pr.RequiredKnown:
+		return NotReady, fmt.Sprintf("%d check(s) still running (required checks unknown)", pr.ChecksRunning)
 	case pr.UnresolvedThreads > 0:
 		return NotReady, fmt.Sprintf("%d unresolved review thread(s)", pr.UnresolvedThreads)
 	case pr.ReviewDecision == "REVIEW_REQUIRED" && pr.MergeStateStatus == "BLOCKED":

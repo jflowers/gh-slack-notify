@@ -43,8 +43,18 @@ func TestAwaitingMaintainer(t *testing.T) {
 		{"checks running", func(p *github.PR) { p.MergeStateStatus, p.RequiredChecksState = "CLEAN", "PENDING" }, NotReady},
 		// fullsend-ai/fullsend#10257: required checks done 90 s after opening,
 		// most of CI (optional) still running, one optional check already failed.
-		{"required checks done, optional ones still running", func(p *github.PR) {
+		// Without the required names, a running check may be a required one
+		// in disguise, so it holds the nudge.
+		{"required checks done, optional ones still running, required names unknown", func(p *github.PR) {
 			p.ReviewDecision, p.MergeStateStatus, p.ChecksState, p.ChecksRunning = "REVIEW_REQUIRED", "BLOCKED", "FAILURE", 18
+		}, NotReady},
+		// fullsend-ai/agents#2398: every required check present and green, one
+		// optional check (dispatch / Route) left in_progress by a run that ended.
+		{"required checks done and all there, an optional one still running", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.ChecksRunning, p.RequiredKnown = "REVIEW_REQUIRED", "BLOCKED", 1, true
+		}, Ready},
+		{"required check running, required names known", func(p *github.PR) {
+			p.ReviewDecision, p.MergeStateStatus, p.RequiredChecksState, p.ChecksRunning, p.RequiredKnown = "REVIEW_REQUIRED", "BLOCKED", "PENDING", 1, true
 		}, NotReady},
 		{"a required check not started yet", func(p *github.PR) {
 			p.ReviewDecision, p.MergeStateStatus, p.MissingRequired = "REVIEW_REQUIRED", "BLOCKED", []string{"behaviour-github-emulator"}
