@@ -33,9 +33,11 @@ type GitHub struct {
 	RequiredErr error                  // returned by RequiredChecks
 	RequiredN   int                    // RequiredChecks calls
 	// Closed maps "owner/name#N" to a PR's state when it isn't OPEN
-	// (CLOSED or MERGED), for PullRequest.
+	// (CLOSED or MERGED), for PullRequest. A PR only here, not in PRs, is
+	// one that has left the open-PR search.
 	Closed map[string]string
 	Calls  int
+	PullN  int // PullRequest calls
 }
 
 func key(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
@@ -205,6 +207,7 @@ func (g *GitHub) RequiredChecks(_ context.Context, repo, branch string) ([]strin
 func (g *GitHub) PullRequest(_ context.Context, repo string, n int) (github.OnePR, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.PullN++
 	if err := g.Errs["pull_request"]; err != nil {
 		return github.OnePR{}, err
 	}
@@ -219,6 +222,10 @@ func (g *GitHub) PullRequest(_ context.Context, repo string, n int) (github.OneP
 			}
 			return github.OnePR{PR: p, State: st, Author: "jflowers"}, nil
 		}
+	}
+	if st, ok := g.Closed[key(repo, n)]; ok {
+		return github.OnePR{PR: github.PR{Repo: repo, Number: n, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, n)},
+			State: st, Author: "jflowers"}, nil
 	}
 	return github.OnePR{}, &github.APIError{Status: 404, Path: key(repo, n), Message: "Not Found"}
 }

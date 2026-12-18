@@ -76,7 +76,8 @@ remind_after = "24h"                   # at most one nudge per PR this often; "0
 # events = ["needs_maintainer"]
 # [rule.then]
 # notify = true
-# route = ["webhook:fullsend"]        # an incoming webhook (work workspace); see README "Webhook routes"
+# route = ["work:#forum-fullsend-ai"] # the work workspace's own bot token; see README "Workspace routes"
+#                                     # (or "webhook:fullsend", which can't strike nudges through once merged)
 # quiet_hours = {}                    # or keep quiet hours so nobody is pinged at night
 
 [[rule]]

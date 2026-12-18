@@ -45,6 +45,7 @@ type GitHub interface {
 	ReviewRequests(ctx context.Context, login string, teams bool) ([]github.ReviewRequest, error)
 	MergedPRs(ctx context.Context, login string, since time.Time) ([]github.MergedPR, error)
 	RequiredChecks(ctx context.Context, repo, branch string) ([]string, error)
+	PullRequest(ctx context.Context, repo string, n int) (github.OnePR, error)
 }
 
 // RequiredTTL is how long a repo branch's required check names are cached.
@@ -391,6 +392,11 @@ func (e *Engine) finish(ctx context.Context, rep *Report, err error) error {
 	if err != nil {
 		return err
 	}
+	if rep.SlackErr == nil { // Slack is answering: tidy up settled nudges too
+		if err := e.strike(ctx, rep); err != nil {
+			return err
+		}
+	}
 	if rep.Backlog, err = e.DB.Backlog(ctx); err != nil {
 		return err
 	}
@@ -712,6 +718,7 @@ func (e *Engine) pollReady(ctx context.Context, tx *state.Tx, rep *Report, quiet
 	if nudge {
 		out = append(out, e.nudgeMaintainers(ctx, tx, rep, prs, quietFirstSight, now)...)
 	}
+	e.settleNudges(ctx, tx, rep, prs)
 	return out
 }
 

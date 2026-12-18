@@ -18,10 +18,11 @@ import (
 
 // fakeSlack answers Web API calls and records what was posted.
 type fakeSlack struct {
-	opens int
-	posts []map[string]any
-	reply map[string]string // method → raw JSON reply override
-	code  int               // HTTP status override
+	opens   int
+	posts   []map[string]any
+	updates []map[string]any
+	reply   map[string]string // method → raw JSON reply override
+	code    int               // HTTP status override
 }
 
 func (f *fakeSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,9 @@ func (f *fakeSlack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "chat.postMessage":
 		f.posts = append(f.posts, body)
 		io.WriteString(w, `{"ok":true,"channel":"`+body["channel"].(string)+`","ts":"1700000000.000100"}`)
+	case "chat.update":
+		f.updates = append(f.updates, body)
+		io.WriteString(w, `{"ok":true}`)
 	case "auth.test":
 		io.WriteString(w, `{"ok":true,"team":"T","user":"notifier","user_id":"U9"}`)
 	default:
@@ -268,5 +272,50 @@ func TestMergedViaMessage(t *testing.T) {
 	}
 	if _, blocks := render.SlackDigest([]event.Event{e}); !strings.Contains(fmt.Sprint(blocks), "🟣 <https://github.com/o/r/pull/9|alice merged (merge queue)>") {
 		t.Errorf("digest, someone else's: %s", fmt.Sprint(blocks))
+	}
+}
+
+func TestWorkspaceRoute(t *testing.T) {
+	home, s := setup(t)
+	work := &fakeSlack{reply: map[string]string{}}
+	srv := httptest.NewServer(work)
+	t.Cleanup(srv.Close)
+	wc := New("xoxb-test")
+	wc.BaseURL = srv.URL
+	s.Workspaces = map[string]*Client{"work": wc}
+
+	ch, ts, err := s.Deliver(context.Background(), ev, "work:#forum-x", engine.Thread{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(home.posts) != 0 || len(work.posts) != 1 || work.posts[0]["channel"] != "#forum-x" || ch != "#forum-x" || ts == "" {
+		t.Fatalf("a workspace route posts with that workspace's token to its channel: home %v, work %v", home.posts, work.posts)
+	}
+	// Threaded replies name the channel ID the first post landed in.
+	if _, _, err := s.Deliver(context.Background(), ev, "work:#forum-x", engine.Thread{Channel: "C0WORK", TS: ts}); err != nil {
+		t.Fatal(err)
+	}
+	if p := work.posts[1]; p["channel"] != "C0WORK" || p["thread_ts"] != ts {
+		t.Fatalf("threaded reply: %v", p)
+	}
+
+	nudge := event.Event{ID: "needs_maintainer:PR_1:1", Type: event.NeedsMaintainer, Kind: event.PR, Repo: "o/r", Number: 7,
+		Title: "T", URL: "https://github.com/o/r/pull/7", Ping: "<!subteam^S0FULLSEND|@fullsend-maintainers>", AuthorPing: "<@U0JAY1234>"}
+	if err := s.Strike(context.Background(), nudge, "merged", "work:#forum-x", "C0WORK", ts); err != nil {
+		t.Fatal(err)
+	}
+	if len(work.updates) != 1 || work.updates[0]["channel"] != "C0WORK" || work.updates[0]["ts"] != ts {
+		t.Fatalf("strike should chat.update the message where it landed: %v", work.updates)
+	}
+	b, _ := json.Marshal(work.updates[0])
+	if strings.Contains(string(b), "<!subteam") || strings.Contains(string(b), "<@U0JAY") || !strings.Contains(string(b), "Merged") {
+		t.Fatalf("a struck nudge pings no one and says it merged: %s", b)
+	}
+
+	if err := s.Strike(context.Background(), nudge, "merged", "webhook:fullsend", "webhook:fullsend", ""); !IsPermanent(err) {
+		t.Fatalf("webhook posts can't be edited, for good: %v", err)
+	}
+	if _, _, err := s.Deliver(context.Background(), ev, "play:#x", engine.Thread{}); !IsPermanent(err) {
+		t.Fatalf("a workspace with no token fails for good: %v", err)
 	}
 }

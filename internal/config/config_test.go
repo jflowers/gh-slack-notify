@@ -173,3 +173,27 @@ route = ["webhook:fullsend", "dm"]
 		t.Error("author_slack_id must be a member ID")
 	}
 }
+
+func TestWorkspaceRoutes(t *testing.T) {
+	c, err := Parse(`[github]
+user = "jflowers"
+[defaults]
+route = ["work:#forum-fullsend-ai", "dm"]
+[[rule]]
+[rule.match]
+orgs = ["x"]
+[rule.then]
+route = ["work:C0123ABCD", "home-2:#gh", "webhook:fullsend"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.WorkspaceNames(); len(got) != 2 || got[0] != "home-2" || got[1] != "work" {
+		t.Errorf("WorkspaceNames = %v", got)
+	}
+	for _, bad := range []string{`route = ["work:"]`, `route = ["work:forum"]`, `route = ["Work:#x"]`, `route = ["work:D0123ABCD"]`, `route = ["webhook:#x"]`} {
+		if _, err := Parse("[github]\nuser = \"jflowers\"\n[defaults]\n" + bad + "\n"); err == nil {
+			t.Errorf("%s should be rejected", bad)
+		}
+	}
+}

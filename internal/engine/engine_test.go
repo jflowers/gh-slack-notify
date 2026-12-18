@@ -23,6 +23,17 @@ type sink struct {
 	digests [][]string // event IDs of each digest
 	fail    map[string]error
 	n       int
+
+	strikes    []string // "event→route@ts outcome" for each strike
+	strikeFail error
+}
+
+func (s *sink) Strike(_ context.Context, e event.Event, outcome, route, channel, ts string) error {
+	if s.strikeFail != nil {
+		return s.strikeFail
+	}
+	s.strikes = append(s.strikes, e.ID+"→"+route+"@"+ts+" "+outcome)
+	return nil
 }
 
 func (s *sink) post() string { s.n++; return fmt.Sprintf("%d.0", s.n) }

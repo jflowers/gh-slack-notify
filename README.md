@@ -23,10 +23,28 @@ The bot token (`xoxb-…`) needs the `chat:write` and `im:write` scopes. Set
 `slack.dm_user` to your Slack member ID (profile → ⋯ → Copy member ID), and
 `/invite` the bot to any channel a rule routes to.
 
+### Workspace routes (another workspace)
+
+The bot token belongs to one workspace. To post to a channel in another,
+such as a work Enterprise workspace, install a Slack app there with the
+`chat:write` scope, `/invite` its bot to the channel, store its bot token
+under a workspace name, and route to `<workspace>:#channel` (or
+`<workspace>:<channel ID>`):
+
+```bash
+# A secret: Keychain, not the config file.
+security add-generic-password -U -s gh-slack-notify -a slack-token-work -w
+./gh-slack-notify test-slack work:#forum-fullsend-ai
+```
+
+On a server, use the systemd credential `slack-token-<workspace>` or
+`$SLACK_BOT_TOKEN_<WORKSPACE>` (`SLACK_BOT_TOKEN_WORK`). These posts thread
+like any other, and a maintainers' nudge is struck through once its PR is
+merged or closed (an incoming webhook's posts can't be edited).
+
 ### Webhook routes (another workspace)
 
-The bot token belongs to one workspace. To post somewhere it can't reach,
-such as a channel in a work Enterprise workspace, add an incoming webhook
+If you can't get a bot token in the other workspace, add an incoming webhook
 to an app there (Slack app settings → Incoming Webhooks → Add New Webhook →
 pick the channel) and route to `webhook:<name>`:
 
@@ -39,7 +57,8 @@ security add-generic-password -U -s gh-slack-notify -a webhook-fullsend -w
 On a server, use the systemd credential `webhook-<name>` or
 `$SLACK_WEBHOOK_<NAME>` (`SLACK_WEBHOOK_FULLSEND`). Each webhook is tied to
 the one channel picked when it was made. Webhook posts can't be threaded,
-so `thread_by_item` doesn't apply to them. Only
+so `thread_by_item` doesn't apply to them, and nudges sent through one
+aren't struck through when the PR merges. Only
 `https://hooks.slack.com/` URLs are accepted. Your DMs, digests and health
 alerts keep using the bot token.
 

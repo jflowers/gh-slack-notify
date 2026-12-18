@@ -296,6 +296,43 @@ func webhookURLs(cfg *config.Config) (map[string]string, error) {
 	return out, nil
 }
 
+// workspaceSecret is the credential name of a workspace route's bot token.
+func workspaceSecret(name string) string { return "slack-token-" + name }
+
+// workspaceEnv is the environment variable that can hold a workspace's bot token.
+func workspaceEnv(name string) string {
+	return "SLACK_BOT_TOKEN_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// workspaceToken resolves the bot token of one workspace route's
+// workspace and says where it came from.
+func workspaceToken(name string) (token, source string, err error) {
+	t, src, err := resolveToken(workspaceSecret(name), "", workspaceEnv(name))
+	if err != nil {
+		return "", "", err
+	}
+	if t == "" {
+		return "", "", fmt.Errorf("no bot token for workspace %s: store it with `"+keychainHint+"`, or set $%s", name, workspaceSecret(name), workspaceEnv(name))
+	}
+	if !strings.HasPrefix(t, "xoxb-") {
+		return "", "", fmt.Errorf("the token for workspace %s (from %s) is not a bot token (want xoxb-…)", name, src)
+	}
+	return t, src, nil
+}
+
+// workspaceClients resolves a client for every workspace the routes use.
+func workspaceClients(cfg *config.Config) (map[string]*slack.Client, error) {
+	out := map[string]*slack.Client{}
+	for _, name := range cfg.WorkspaceNames() {
+		t, _, err := workspaceToken(name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = slack.New(t)
+	}
+	return out, nil
+}
+
 // newSink builds the Slack sink and teaches the engine Slack's error kinds.
 func newSink(g globals, e *engine.Engine) (*slack.Sink, error) {
 	if e.Config.UsesDM() && e.Config.Slack.DMUser == "" {
@@ -309,7 +346,11 @@ func newSink(g globals, e *engine.Engine) (*slack.Sink, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &slack.Sink{Client: slack.New(tok), DMUser: e.Config.Slack.DMUser, Webhooks: hooks}
+	wss, err := workspaceClients(e.Config)
+	if err != nil {
+		return nil, err
+	}
+	s := &slack.Sink{Client: slack.New(tok), DMUser: e.Config.Slack.DMUser, Webhooks: hooks, Workspaces: wss}
 	e.Sink = s
 	e.Errors = engine.DeliveryErrors{Permanent: slack.IsPermanent, RetryAfter: slack.RetryAfter}
 	return s, nil
@@ -513,19 +554,25 @@ func cmdTestSlack(ctx context.Context, g globals, args []string, out io.Writer) 
 	case 1:
 		route = args[0]
 	default:
-		return errors.New("usage: test-slack [--nudge <pr> [--model id]] [dm | #channel | channel-id | webhook:name]")
+		return errors.New("usage: test-slack [--nudge <pr> [--model id]] [dm | #channel | channel-id | webhook:name | workspace:#channel]")
 	}
 	cfg, err := config.Load(configPath(g))
 	if err != nil {
 		return fmt.Errorf("config %s: %w", configPath(g), err)
 	}
-	s := &slack.Sink{Client: slack.New(""), DMUser: cfg.Slack.DMUser, Webhooks: map[string]string{}}
+	s := &slack.Sink{Client: slack.New(""), DMUser: cfg.Slack.DMUser, Webhooks: map[string]string{}, Workspaces: map[string]*slack.Client{}}
 	if name := slack.WebhookName(route); name != "" {
 		u, _, err := webhookURL(name) // a webhook needs no bot token
 		if err != nil {
 			return err
 		}
 		s.Webhooks[name] = u
+	} else if ws, _, ok := slack.WorkspaceRoute(route); ok {
+		tok, _, err := workspaceToken(ws) // nor does another workspace's channel
+		if err != nil {
+			return err
+		}
+		s.Workspaces[ws] = slack.New(tok)
 	} else {
 		tok, _, err := slackToken(g)
 		if err != nil {
@@ -797,7 +844,7 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 			}
 			var chans []string
 			for _, r := range cfg.ChannelRoutes() {
-				if !strings.HasPrefix(r, slack.WebhookPrefix) {
+				if _, _, ws := slack.WorkspaceRoute(r); !strings.HasPrefix(r, slack.WebhookPrefix) && !ws {
 					chans = append(chans, r)
 				}
 			}
@@ -807,6 +854,18 @@ func cmdCheck(ctx context.Context, g globals, args []string, out io.Writer) erro
 		}
 	}
 
+	for _, name := range cfg.WorkspaceNames() {
+		tok, src, err := workspaceToken(name)
+		if err != nil {
+			fail("%v", err)
+			continue
+		}
+		if id, err := slack.New(tok).AuthTest(ctx); err != nil {
+			fail("workspace %s token from %s: %s", name, src, slack.Describe(err))
+		} else {
+			ok("workspace %s token from %s is bot %s in %s (try 'test-slack %s:<channel>' for each route)", name, src, id.User, id.Team, name)
+		}
+	}
 	for _, name := range cfg.WebhookNames() {
 		if _, src, err := webhookURL(name); err != nil {
 			fail("%v", err)

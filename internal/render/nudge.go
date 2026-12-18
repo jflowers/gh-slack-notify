@@ -68,3 +68,37 @@ func authorLine(e event.Event) string {
 	}
 	return " · 🙋 from " + e.AuthorPing
 }
+
+// SlackStruck is a nudge once its PR is settled, to replace the original
+// with chat.update: the ask struck through, then the outcome. It pings no
+// one (the group and the author appear as plain text), so the edit can't
+// notify anyone again.
+//
+//	~🥺👉👈 Hey @fullsend-maintainers, o/r#12 is all dressed up…~
+//	~_Add a thing_~
+//	✅ Merged, thanks!
+func SlackStruck(e event.Event, outcome string) (text string, blocks []any) {
+	link := fmt.Sprintf("<%s|%s>", escURL(e.URL), esc(e.Ref()))
+	ask := nudgeLine(e, esc(pingLabel(e.Ping)), link)
+	var lines []string
+	// A ~ in the title would end the strike early.
+	for _, l := range []string{ask, "_" + strings.ReplaceAll(esc(e.Title), "~", "∼") + "_"} {
+		lines = append(lines, "~"+l+"~")
+	}
+	done := "✅ *Merged*, thanks!"
+	if outcome != "merged" {
+		done = "🚪 *Closed* without merging"
+	}
+	lines = append(lines, done)
+	blocks = []any{
+		map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": strings.Join(lines, "\n")}},
+		map[string]any{"type": "context", "elements": []any{
+			map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("PR · <%s|Open on GitHub>", escURL(e.URL))},
+		}},
+	}
+	verb := "was merged"
+	if outcome != "merged" {
+		verb = "was closed"
+	}
+	return fmt.Sprintf("%s %s: no approval needed any more", esc(e.Ref()), verb), blocks
+}

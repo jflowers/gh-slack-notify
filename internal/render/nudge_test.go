@@ -107,3 +107,24 @@ func TestNudgeSummary(t *testing.T) {
 		t.Error("no summary, no summary line")
 	}
 }
+
+func TestNudgeStruck(t *testing.T) {
+	e := nudgeEvent("needs_maintainer:PR_1:1", "<!subteam^S0FULLSEND|@fullsend-maintainers>")
+	e.Title = "Use ~ for home"
+	e.AuthorPing = "<@U0JAYFLOW>"
+	text, blocks := SlackStruck(e, "merged")
+	body := string(rawJSON(blocks))
+	for _, bad := range []string{"<!subteam", "<@U0JAY", "Use ~"} {
+		if strings.Contains(body+text, bad) {
+			t.Errorf("struck nudge has %q:\n%s", bad, body)
+		}
+	}
+	for _, want := range []string{"~" + nudgeLine(e, "@fullsend-maintainers", "<https://github.com/fullsend-ai/fullsend/pull/7|fullsend-ai/fullsend#7>") + "~", "Merged"} {
+		if !strings.Contains(body, strings.ReplaceAll(want, "\"", "\\\"")) {
+			t.Errorf("struck nudge missing %q:\n%s", want, body)
+		}
+	}
+	if _, blocks := SlackStruck(e, "closed"); !strings.Contains(string(rawJSON(blocks)), "Closed") {
+		t.Error("a closed PR's nudge should say so")
+	}
+}

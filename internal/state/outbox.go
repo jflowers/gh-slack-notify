@@ -59,6 +59,12 @@ var migrations = []string{
 	   done_at      TEXT NOT NULL DEFAULT ''
 	 );
 	 CREATE INDEX IF NOT EXISTS nudge_requests_state ON nudge_requests(state);`,
+	// 6: striking through a nudge once its PR is merged or closed. strike
+	// is the outcome to show ('' until the PR is settled); struck_at is
+	// when the message was edited, or given up on (strike_error says why).
+	`ALTER TABLE deliveries ADD COLUMN strike TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE deliveries ADD COLUMN struck_at TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE deliveries ADD COLUMN strike_error TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {

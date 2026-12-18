@@ -257,8 +257,11 @@ var (
 	channelID = regexp.MustCompile(`^[CGD][A-Z0-9]{6,}$`)
 	channelNm = regexp.MustCompile(`^#[a-z0-9][a-z0-9_-]{0,79}$`)
 	webhookRt = regexp.MustCompile(`^webhook:[a-z0-9][a-z0-9-]{0,40}$`)
-	groupID   = regexp.MustCompile(`^S[A-Z0-9]{6,}$`)
-	groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+	// "<workspace>:<channel>": a channel in another workspace, posted to
+	// with that workspace's bot token (slack.WorkspaceRoute).
+	workspaceRt = regexp.MustCompile(`^([a-z0-9][a-z0-9-]{0,40}):(#[a-z0-9][a-z0-9_-]{0,79}|[CG][A-Z0-9]{6,})$`)
+	groupID     = regexp.MustCompile(`^S[A-Z0-9]{6,}$`)
+	groupName   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
 )
 
 func (c *Config) validate() error {
@@ -309,8 +312,8 @@ func (c *Config) validate() error {
 	}
 	checkRoute := func(where string, rs []string) {
 		for _, r := range rs {
-			if r != "dm" && !channelNm.MatchString(r) && !channelID.MatchString(r) && !webhookRt.MatchString(r) {
-				add(`%s: route %q must be "dm", "#channel-name", a channel ID or "webhook:<name>"`, where, r)
+			if r != "dm" && !channelNm.MatchString(r) && !channelID.MatchString(r) && !webhookRt.MatchString(r) && workspaceOf(r) == "" {
+				add(`%s: route %q must be "dm", "#channel-name", a channel ID, "webhook:<name>" or "<workspace>:<channel>"`, where, r)
 			}
 		}
 	}
@@ -397,6 +400,28 @@ func (c *Config) WebhookNames() []string {
 	for _, r := range c.ChannelRoutes() {
 		if strings.HasPrefix(r, "webhook:") {
 			out = append(out, strings.TrimPrefix(r, "webhook:"))
+		}
+	}
+	return out
+}
+
+// workspaceOf returns the workspace in a "<workspace>:<channel>" route,
+// "" for any other route.
+func workspaceOf(route string) string {
+	m := workspaceRt.FindStringSubmatch(route)
+	if m == nil || m[1] == "webhook" {
+		return ""
+	}
+	return m[1]
+}
+
+// WorkspaceNames lists the workspaces of every "<workspace>:<channel>"
+// route, sorted and without repeats.
+func (c *Config) WorkspaceNames() []string {
+	var out []string
+	for _, r := range c.ChannelRoutes() {
+		if ws := workspaceOf(r); ws != "" && (len(out) == 0 || out[len(out)-1] != ws) {
+			out = append(out, ws)
 		}
 	}
 	return out

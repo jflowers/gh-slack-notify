@@ -229,11 +229,39 @@ With `author_slack_id` set, the message also mentions me (`<@U…>`), so I
 get the notification and follow any thread the maintainers start.
 
 The maintainers usually live in another workspace than my DMs (work's
-Enterprise Slack), so a nudge normally goes to a `webhook:<name>` route: an
-incoming webhook bound to one channel, its URL a secret resolved like the
-tokens (credential `webhook-<name>`, `$SLACK_WEBHOOK_<NAME>`, Keychain
-account `webhook-<name>`). Webhook posts report no `ts`, so they never
-thread.
+Enterprise Slack), so a nudge goes to a route into that workspace, one of:
+
+- `<workspace>:<channel>` (`work:#forum-fullsend-ai` or `work:C0123ABCD`):
+  posted with that workspace's own bot token (`chat:write`, invited to the
+  channel), a secret resolved like the tokens (credential
+  `slack-token-<workspace>`, `$SLACK_BOT_TOKEN_<WORKSPACE>`, Keychain
+  account `slack-token-<workspace>`). Its posts have a `ts`, so they thread
+  and can be struck through (below).
+- `webhook:<name>`: an incoming webhook bound to one channel, its URL a
+  secret resolved the same way (credential `webhook-<name>`,
+  `$SLACK_WEBHOOK_<NAME>`, Keychain account `webhook-<name>`). Webhook
+  posts report no `ts`, so they never thread and can't be edited.
+
+#### Striking through settled nudges
+
+Once a nudged PR is merged or closed, its nudges are edited
+(`chat.update`) to the ask struck through, then "✅ Merged, thanks!" or
+"🚪 Closed without merging", rather than deleted: deleting a message with
+replies leaves a "This message was deleted" stub in the thread. The edit
+names the group and me as plain text, so it pings no one.
+
+- Each cycle, after the open-PR search succeeds, PRs with nudges still to
+  strike that the search no longer lists are read one by one
+  (`GitHub.PullRequest`). `MERGED` or `CLOSED` marks their nudges
+  (`deliveries.strike`); a PR still `OPEN` (the search missed it) is left
+  for the next cycle; one GitHub answers 404 for is given up.
+- Only nudges posted with a bot token count: webhook posts are never
+  looked up.
+- The flush edits marked nudges after the outbox, while Slack is
+  answering. A transient failure waits for the next flush; one that won't
+  fix itself (`message_not_found`, `cant_update_message`,
+  `edit_window_closed`, …) gives that message up with a warning. Edited
+  and given-up nudges get `deliveries.struck_at`.
 
 ```toml
 [needs_maintainer]
@@ -430,7 +458,7 @@ route = ["dm", "#fullsend"]
 | Field | Effect |
 |---|---|
 | `notify` | `false` mutes the event |
-| `route` | destinations: `"dm"`, `"#channel"`, or a channel ID |
+| `route` | destinations: `"dm"`, `"#channel"`, a channel ID, `"webhook:<name>"`, or `"<workspace>:<channel>"` (another workspace's channel, with its own bot token) |
 | `ignore_authors` | replaces the active ignore list (evaluated after rules) |
 | `quiet_hours` | see §6.3 |
 
@@ -510,7 +538,7 @@ SQLite at `~/.local/state/gh-slack-notify/state.db` (the unit's
 | `kv` | notifications `since` and `Last-Modified`, first-run time |
 | `threads` | per-thread last-seen time |
 | `events` | every handled event id (dedupe), plus the outbox: payload, pending flag, attempts, next try |
-| `deliveries` | event id × route → Slack channel and `ts` (threading in M4), or the permanent error |
+| `deliveries` | event id × route → Slack channel and `ts` (threading in M4), or the permanent error; for nudges, whether and when they were struck through |
 | `pr_ready` | PR node id → last known ready state and head SHA (edge trigger) |
 | `review_requests` | PR node id → open request for my review and when it was made (edge trigger) |
 | `held` | events held by quiet hours (M4) |
