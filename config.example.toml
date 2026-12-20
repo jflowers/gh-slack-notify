@@ -101,3 +101,13 @@ name = "my own repos: I want the review bots too"
 repos = ["jflowers/*"]
 [rule.then]
 ignore_authors = []
+
+# Routine PRs an agent opens and a bot approves, recognized by their title.
+# Put it after broader rules: the last match wins, so it mutes everything
+# about them (add events = [...] to mute only some).
+[[rule]]
+name = "dewey learnings PRs: nothing"
+[rule.match]
+titles = ["chore(dewey): *"]
+[rule.then]
+notify = false

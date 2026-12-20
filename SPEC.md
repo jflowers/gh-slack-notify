@@ -452,6 +452,7 @@ route = ["dm", "#fullsend"]
 | `authors` | glob list | the actor who triggered the event |
 | `labels` | list | any label on the issue/PR |
 | `draft` | bool | PR draft state |
+| `titles` | glob list | the issue/PR title (globs are anchored, so use `*` for "starts with") |
 
 ### 5.2 Then fields
 

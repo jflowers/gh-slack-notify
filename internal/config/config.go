@@ -146,6 +146,8 @@ type Match struct {
 	Authors []string     `toml:"authors"`
 	Labels  []string     `toml:"labels"`
 	Draft   *bool        `toml:"draft"`
+	// Titles are globs on the issue/PR title, e.g. "chore(dewey): *".
+	Titles []string `toml:"titles"`
 }
 
 // Then fields are optional; a nil field leaves the current value alone.

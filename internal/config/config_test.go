@@ -13,7 +13,7 @@ func TestLoadExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.GitHub.User != "jflowers" || len(c.Rules) != 3 {
+	if c.GitHub.User != "jflowers" || len(c.Rules) != 4 {
 		t.Fatalf("user=%q rules=%d", c.GitHub.User, len(c.Rules))
 	}
 	if c.GitHub.PollInterval.Duration != 60*time.Second {

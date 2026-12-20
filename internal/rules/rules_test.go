@@ -57,6 +57,13 @@ kind = "pr"
 notify = false
 
 [[rule]]
+name = "dewey learnings PRs muted"
+[rule.match]
+titles = ["chore(dewey): *"]
+[rule.then]
+notify = false
+
+[[rule]]
 name = "but mentions from alice always"
 [rule.match]
 authors = ["alice"]
@@ -80,6 +87,8 @@ func TestEvaluate(t *testing.T) {
 	}
 	docs := func(e *event.Event) { e.Labels = []string{"Docs"} }
 	issue := func(e *event.Event) { e.Kind = event.Issue }
+	dewey := func(e *event.Event) { e.Title = "chore(dewey): store learnings from jflowers@wombat" }
+	other := func(e *event.Event) { e.Title = "fix: chore(dewey): not at the start" }
 
 	cases := []struct {
 		name   string
@@ -98,6 +107,9 @@ func TestEvaluate(t *testing.T) {
 		{"type enabled by rule", ev(event.ReadyToMerge, "jflowers/gh-hud", ""), true, "dm", ""},
 		{"label + kind mute", ev(event.Comment, "complytime/a", "bob", docs), false, "", "complytime docs"},
 		{"label rule skips issues", ev(event.Comment, "complytime/a", "bob", docs, issue), true, "#gh-complytime", ""},
+		{"title glob mutes", ev(event.Approved, "jflowers/gh-hud", "uf-divisor", dewey), false, "", "dewey learnings"},
+		{"title glob mutes ready", ev(event.ReadyToMerge, "jflowers/gh-hud", "", dewey), false, "", "dewey learnings"},
+		{"title glob is anchored", ev(event.Approved, "jflowers/gh-hud", "uf-divisor", other), true, "dm", ""},
 		{"last match wins", ev(event.Mention, "complytime/a", "alice", docs), true, "dm,#urgent", ""},
 	}
 	for _, tc := range cases {

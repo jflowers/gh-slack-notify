@@ -91,6 +91,9 @@ func matches(m config.Match, e event.Event) bool {
 	if m.Draft != nil && *m.Draft != e.Draft {
 		return false
 	}
+	if len(m.Titles) > 0 && !config.AnyGlob(m.Titles, e.Title) {
+		return false
+	}
 	return true
 }
 
